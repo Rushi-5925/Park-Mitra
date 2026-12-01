@@ -163,3 +163,26 @@ https://github.com/Hoshang-Warfade/Park-Mitra
 Credit goes to the original developers for the application.
 This fork is used for learning, testing, documentation,
 and further development.
+
+## 📸 Project Screenshots
+
+### 1. Homepage
+![Homepage](screenshots/homepage.png)
+
+### 2. Admin Dashboard
+![Admin Dashboard](screenshots/admin-dashboard.png)
+
+### 3. Parking Lot Management
+![Parking Lots](screenshots/parking-lots.png)
+
+### 4. Admin Booking Management
+![Admin Bookings](screenshots/admin-bookings.png)
+
+### 5. Visitor Parking Booking
+![Book Parking](screenshots/booking.png)
+
+### 6. Visitor Booking History
+![My Bookings](screenshots/my-bookings.png)
+
+### 7. Booking Confirmation and QR Parking Pass
+![QR Parking Pass](screenshots/qr-pass.png)
