@@ -39,8 +39,7 @@ const SlotSelector = ({
         // Fetch actual slot data from backend API
         const token = localStorage.getItem('token');
         const response = await fetch(
-          `http://localhost:5000/api/bookings/available-slots?organizationId=${organizationId}`,
-          {
+`${process.env.REACT_APP_API_BASE_URL || 'http://localhost:5000/api'}/bookings/available-slots?organizationId=${organizationId}`,          {
             headers: {
               'Authorization': `Bearer ${token}`,
               'Content-Type': 'application/json'
