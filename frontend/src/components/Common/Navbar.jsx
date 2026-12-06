@@ -15,8 +15,9 @@ import {
   FaClipboardList,
   FaShieldAlt,
   FaChevronDown,
-  FaUserCircle,
-  FaTachometerAlt
+    FaUserCircle,
+  FaTachometerAlt,
+  FaRobot
 } from 'react-icons/fa';
 
 /**
@@ -153,11 +154,17 @@ const Navbar = () => {
         show: user && ['organization_member', 'visitor'].includes(user?.user_type)
       },
       {
-        path: '/informal-parking',
-        label: 'Street Parking',
-        icon: FaParking,
-        show: user && user?.user_type !== 'admin' // Show for all authenticated users except admins
-      },
+  path: '/informal-parking',
+  label: 'Street Parking',
+  icon: FaParking,
+  show: user && user?.user_type !== 'admin'
+},
+{
+  path: '/ai-prediction',
+  label: 'AI Prediction',
+  icon: FaRobot,
+  show: user && ['organization_member', 'visitor', 'walk_in'].includes(user?.user_type)
+},
       {
         path: '/admin/dashboard',
         label: 'Admin Panel',

@@ -134,3 +134,28 @@ public
 # Package manager locks (optional - uncomment if needed)
 # package-lock.json
 # yarn.lock
+
+# Python and AI service
+venv/
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Database runtime files
+*.db-wal
+*.db-shm
+
+# Temporary source backups
+*_backup.py
+*_backup.jsx
+
+# Private keys
+*.pem
+*.key
+
+
+# Generated AI model and dataset
+ai-service/models/*.pkl
+ai-service/data/*.csv

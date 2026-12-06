@@ -10,27 +10,12 @@
  */
 
 const { runQuery, getAllRows, getDatabase } = require('./config/db');
+const { refreshBookingStatuses } = require('./utils/bookingLifecycle');
+const { parseBookingTime } = require('./utils/parkingAvailability');
 
 async function markExpiredBookings() {
-  console.log('\n=== Marking Expired Bookings as Overstay ===');
-  const now = new Date().toISOString();
-  
-  try {
-    const result = await runQuery(
-      `UPDATE bookings
-       SET booking_status = 'overstay',
-           updated_at = CURRENT_TIMESTAMP
-       WHERE booking_status = 'active'
-         AND booking_end_time < ?`,
-      [now]
-    );
-    
-    console.log(`✅ Marked ${result.changes || 0} bookings as overstay`);
-    return result.changes || 0;
-  } catch (error) {
-    console.error('❌ Error marking expired bookings:', error);
-    return 0;
-  }
+  const result = await refreshBookingStatuses();
+  return result.expired_count;
 }
 
 async function calculatePenalties() {
@@ -42,7 +27,7 @@ async function calculatePenalties() {
       `SELECT b.*, o.visitor_hourly_rate
        FROM bookings b
        JOIN organizations o ON b.organization_id = o.id
-       WHERE b.booking_status = 'overstay'`
+       WHERE b.booking_status = 'overstay' AND b.entry_time IS NOT NULL AND b.exit_time IS NULL`
     );
     
     console.log(`Found ${overstayBookings.length} overstay bookings to process`);
@@ -51,7 +36,7 @@ async function calculatePenalties() {
     let updatedCount = 0;
     
     for (const booking of overstayBookings) {
-      const endTime = new Date(booking.booking_end_time);
+      const endTime = parseBookingTime(booking.booking_end_time);
       const overstayMinutes = Math.ceil((now - endTime) / (1000 * 60));
       
       if (overstayMinutes > 0) {
@@ -102,7 +87,7 @@ async function main() {
     const updatedCount = await calculatePenalties();
     
     console.log('\n=== Summary ===');
-    console.log(`Bookings marked as overstay: ${expiredCount}`);
+    console.log(`Expired bookings processed: ${expiredCount}`);
     console.log(`Penalties updated: ${updatedCount}`);
     console.log('\n✅ Job completed successfully\n');
     

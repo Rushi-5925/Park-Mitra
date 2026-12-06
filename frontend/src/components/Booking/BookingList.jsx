@@ -276,7 +276,7 @@ const BookingList = () => {
     // Check if active booking has passed end time
     const now = new Date();
     const endTime = new Date(booking.booking_end_time);
-    return now > endTime && booking.booking_status === 'active';
+    return Boolean(booking.entry_time && !booking.exit_time && now > endTime && booking.booking_status === 'active');
   };
 
   // Check if booking is expiring soon (within 30 minutes)
@@ -354,7 +354,7 @@ const BookingList = () => {
     overstay: bookings.filter(b => {
       // Count overstay status bookings + active bookings past end time
       if (b.booking_status === 'overstay') return true;
-      if (b.booking_status === 'active') {
+      if (b.booking_status === 'active' && b.entry_time && !b.exit_time) {
         const now = new Date();
         const endTime = new Date(b.booking_end_time);
         return now > endTime;

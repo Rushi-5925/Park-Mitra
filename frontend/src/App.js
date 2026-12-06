@@ -49,6 +49,8 @@ import StreetParkingFinder from './components/InformalParking/StreetParkingFinde
 import LandingPage from './components/Landing/LandingPage';
 import UserProfile from './components/Profile/UserProfile';
 import NotFound from './components/Common/NotFound';
+import ParkingPrediction from './components/AI/ParkingPrediction';
+import ParkingAssistant from './components/AI/ParkingAssistant';
 
 import './App.css';
 
@@ -180,12 +182,17 @@ const AppLayout = () => {
               <PaymentHistory />
             </ProtectedRoute>
           } />
-          
+          {/* AI Parking Prediction */}
+<Route
+  path="/ai-prediction"
+  element={<ParkingPrediction />}
+/>
           {/* 404 Not Found */}
           <Route path="*" element={<NotFound />} />
         </Routes>
       </main>
       <Footer />
+      {!hideNavbar && <ParkingAssistant />}
     </>
   );
 };

@@ -320,6 +320,8 @@ const OrganizationRegister = () => {
   /**
    * Handle form submission
    */
+  const [organizationCategory, setOrganizationCategory] =
+  React.useState('general');
   const handleSubmit = async (e) => {
     e.preventDefault();
 
@@ -345,6 +347,7 @@ const OrganizationRegister = () => {
       // Prepare data for API
       const registrationData = {
         org_name: formData.org_name,
+        organization_category: organizationCategory,
         address: formData.address,
         operating_hours: formData.operating_hours,
         total_slots: totalSlots, // Sum of all parking lot slots
@@ -507,6 +510,52 @@ const OrganizationRegister = () => {
                     <p className="mt-1 text-sm text-red-600">{errors.org_name}</p>
                   )}
                 </div>
+
+{/* Organization Category */}
+
+<div>
+  <label
+    htmlFor="organization_category"
+    className="block text-sm font-medium text-gray-700 mb-2"
+  >
+    Organization Category *
+  </label>
+
+  <select
+    id="organization_category"
+    name="organization_category"
+    value={organizationCategory}
+    onChange={(e) =>
+      setOrganizationCategory(e.target.value)
+    }
+    className="block w-full px-3 py-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+    required
+  >
+    <option value="general">
+      General Parking / Other
+    </option>
+
+    <option value="college">
+      College / University
+    </option>
+
+    <option value="mall">
+      Shopping Mall
+    </option>
+
+    <option value="hospital">
+      Hospital
+    </option>
+
+    <option value="office">
+      Corporate Office
+    </option>
+  </select>
+
+  <p className="mt-1 text-xs text-gray-500">
+    AI uses this category to predict parking demand.
+  </p>
+</div>
 
                 {/* Address */}
                 <div>
