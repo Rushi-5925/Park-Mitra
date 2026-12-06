@@ -3,9 +3,19 @@ const express = require('express');
 const cors = require('cors');
 const bodyParser = require('body-parser');
 const path = require('path');
+const { refreshBookingStatuses } = require('./backend/utils/bookingLifecycle');
+let lifecycleTimer;
+let lifecycleBusy = false;
+async function lifecycleTick() {
+  if (lifecycleBusy) return;
+  lifecycleBusy = true;
+  try { await refreshBookingStatuses(); }
+  catch (error) { console.error('[BOOKING LIFECYCLE]', error.message); }
+  finally { lifecycleBusy = false; }
+}
 
 // Import database configuration
-const { initializeDatabase, closeDatabase } = require('./backend/config/db');
+const { initializeDatabase, closeDatabase, getRow } = require('./backend/config/db');
 
 // Import routes
 const authRoutes = require('./backend/routes/auth');
@@ -52,6 +62,7 @@ app.use('/api/auth', rateLimiters.auth, authRoutes);
 app.use('/api/bookings', rateLimiters.booking, bookingRoutes);
 app.use('/api/organizations', organizationRoutes);
 app.use('/api/watchmen', watchmanRoutes);
+app.use('/api/anpr', require('./backend/routes/anpr'));
 app.use('/api/payments', paymentRoutes);
 app.use('/api/informal-parking', informalParkingRoutes);
 app.use('/api/parking-lots', parkingLotRoutes);
@@ -66,7 +77,168 @@ app.get('/api/health', (req, res) => {
   });
 });
 
-// 404 handler for undefined routes
+
+// AI Parking Prediction API
+app.post('/api/ai/predict', async (req, res) => {
+  try {
+    const axios = require('axios');
+    const { findById } = require('./backend/models/Organization');
+
+    const { organization_id, date, hour } = req.body;
+
+    if (!Number.isInteger(organization_id) || organization_id <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please select an organization'
+      });
+    }
+
+    const organization = await findById(organization_id);
+
+    if (!organization) {
+      return res.status(404).json({
+        success: false,
+        message: 'Organization not found'
+      });
+    }
+
+
+const slotCounts = await getRow(
+  `SELECT COALESCE(SUM(total_slots), 0) AS total_slots
+   FROM parking_lots
+   WHERE organization_id = ? AND is_active = 1`,
+  [organization_id]
+);
+
+const totalSlots = Number(slotCounts.total_slots);
+
+
+    if (!Number.isInteger(totalSlots) || totalSlots <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'No parking capacity configured'
+      });
+    }
+
+    const aiServiceUrl =
+      process.env.AI_SERVICE_URL ||
+      'http://127.0.0.1:8000';
+
+    const response = await axios.post(
+  `${aiServiceUrl}/predict`,
+  {
+    date,
+    hour,
+    total_slots: totalSlots,
+    organization_category:
+      organization.organization_category || 'general'
+  },
+  { timeout: 10000 }
+);
+
+    res.json({
+      ...response.data,
+      organization_id: organization.id,
+      organization_name: organization.org_name
+    });
+
+  } catch (error) {
+    console.error('[AI SERVICE]', error.message);
+
+    if (error.response?.status === 422) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid prediction input'
+      });
+    }
+
+    res.status(503).json({
+      success: false,
+      message: 'AI prediction service unavailable'
+    });
+  }
+});
+
+// 24-Hour AI Parking Forecast API
+app.post('/api/ai/forecast', async (req, res) => {
+  try {
+    const axios = require('axios');
+    const { findById } = require('./backend/models/Organization');
+
+    const { organization_id, date } = req.body;
+
+    if (!Number.isInteger(organization_id) || organization_id <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please select an organization'
+      });
+    }
+
+    const organization = await findById(organization_id);
+
+    if (!organization) {
+      return res.status(404).json({
+        success: false,
+        message: 'Organization not found'
+      });
+    }
+
+
+const slotCounts = await getRow(
+  `SELECT COALESCE(SUM(total_slots), 0) AS total_slots
+   FROM parking_lots
+   WHERE organization_id = ? AND is_active = 1`,
+  [organization_id]
+);
+
+const totalSlots = Number(slotCounts.total_slots);
+
+
+    if (!Number.isInteger(totalSlots) || totalSlots <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid parking capacity'
+      });
+    }
+
+    const aiServiceUrl =
+      process.env.AI_SERVICE_URL ||
+      'http://127.0.0.1:8000';
+
+    const response = await axios.post(
+  `${aiServiceUrl}/forecast`,
+  {
+    date,
+    total_slots: totalSlots,
+    organization_category:
+      organization.organization_category || 'general'
+  },
+  { timeout: 30000 }
+);
+
+    res.json({
+      ...response.data,
+      organization_id: organization.id,
+      organization_name: organization.org_name
+    });
+
+  } catch (error) {
+    console.error('[AI FORECAST]', error.message);
+
+    if (error.response?.status === 422) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid forecast input'
+      });
+    }
+
+    res.status(503).json({
+      success: false,
+      message: 'AI forecast service unavailable'
+    });
+  }
+});
+
 app.use((req, res) => {
   res.status(404).json({
     success: false,
@@ -96,6 +268,9 @@ const startServer = async () => {
     // Initialize database
     console.log('\n📊 Initializing database...');
     await initializeDatabase();
+    await lifecycleTick();
+    lifecycleTimer = setInterval(lifecycleTick, 30000);
+    lifecycleTimer.unref();
     console.log('✓ Database initialized successfully');
     
     // Start Express server
@@ -134,6 +309,7 @@ const gracefulShutdown = async (signal) => {
   console.log(`\n\n⚠️  Received ${signal} signal, shutting down gracefully...`);
   
   try {
+    clearInterval(lifecycleTimer);
     await closeDatabase();
     console.log('✓ Server shutdown complete');
     process.exit(0);

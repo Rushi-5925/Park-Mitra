@@ -23,7 +23,9 @@ class Organization {
     total_slots,
     visitor_hourly_rate,
     parking_rules,
-    parking_lots = null
+   parking_lots = null,
+organization_category = 'general',
+operating_hours = null
   ) {
     // 🔍 DETAILED LOGGING: Organization creation
     console.log('\n' + '🏢'.repeat(35));
@@ -40,22 +42,25 @@ class Organization {
     console.log('🏢   - Parking Lots:', parking_lots ? parking_lots.length + ' lots' : 'None (will create default)');
     
     const sql = `INSERT INTO organizations (
-      org_name, admin_name, admin_email, admin_mobile, address, 
-      total_slots, available_slots, visitor_hourly_rate, parking_rules
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+  org_name, admin_name, admin_email, admin_mobile, address,
+  total_slots, available_slots, visitor_hourly_rate, parking_rules,
+  organization_category, operating_hours
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
     
     // Set available_slots = total_slots initially
     const params = [
-      org_name,
-      admin_name,
-      admin_email,
-      admin_mobile,
-      address,
-      total_slots,
-      total_slots, // available_slots = total_slots
-      visitor_hourly_rate,
-      parking_rules
-    ];
+  org_name,
+  admin_name,
+  admin_email,
+  admin_mobile,
+  address,
+  total_slots,
+  total_slots,
+  visitor_hourly_rate,
+  parking_rules,
+  organization_category,
+  operating_hours
+];
     
     console.log('🏢 SQL Query:', sql);
     console.log('🏢 Parameters:', JSON.stringify({
@@ -116,6 +121,8 @@ class Organization {
       available_slots: total_slots,
       visitor_hourly_rate,
       parking_rules,
+      organization_category,
+      operating_hours,
       member_parking_free: 1,
       created_at: new Date().toISOString()
     };
@@ -147,7 +154,10 @@ class Organization {
       'member_parking_free',
       'visitor_hourly_rate',
       'parking_rules',
-      'operating_hours'
+      'operating_hours',
+      'dynamic_pricing_enabled',
+      'dynamic_min_percent',
+      'dynamic_max_percent'
     ];
     
     const updates = [];
@@ -185,34 +195,13 @@ class Organization {
    * @returns {number} Updated available_slots count
    */
   static async updateAvailableSlots(organization_id, increment) {
-    // Get current organization
+    // Legacy callers invoke this after status changes. Derive the count instead of adding deltas.
     const org = await this.findById(organization_id);
-    if (!org) {
-      throw new Error('Organization not found');
-    }
-    
-    // Calculate new available slots
-    const newAvailableSlots = org.available_slots + increment;
-    
-    // Ensure available_slots doesn't go negative
-    if (newAvailableSlots < 0) {
-      throw new Error('Cannot decrease available slots below 0');
-    }
-    
-    // Ensure available_slots doesn't exceed total_slots
-    if (newAvailableSlots > org.total_slots) {
-      throw new Error('Available slots cannot exceed total slots');
-    }
-    
-    // Update atomically
-    const sql = `UPDATE organizations 
-                 SET available_slots = ?, updated_at = CURRENT_TIMESTAMP 
-                 WHERE id = ?`;
-    
-    await runQuery(sql, [newAvailableSlots, organization_id]);
-    
-    // Return updated count
-    return newAvailableSlots;
+    if (!org) throw new Error('Organization not found');
+    const totals = await require('./ParkingLot').getOrganizationTotalSlots(organization_id);
+    await runQuery('UPDATE organizations SET available_slots = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+      [Math.min(org.total_slots, totals.available_slots), organization_id]);
+    return totals.available_slots;
   }
 
   /**
@@ -242,20 +231,9 @@ class Organization {
     );
     const total_bookings = totalBookingsResult ? totalBookingsResult.count : 0;
     
-    // Get active bookings count (status = 'active')
-    const activeBookingsResult = await getRow(
-      'SELECT COUNT(*) as count FROM bookings WHERE organization_id = ? AND booking_status = ?',
-      [organization_id, 'active']
-    );
-    const active_bookings = activeBookingsResult ? activeBookingsResult.count : 0;
-    
-    // Get overstay bookings count (status = 'overstay')
-    const overstayBookingsResult = await getRow(
-      'SELECT COUNT(*) as count FROM bookings WHERE organization_id = ? AND booking_status = ?',
-      [organization_id, 'overstay']
-    );
-    const overstay_bookings = overstayBookingsResult ? overstayBookingsResult.count : 0;
-    
+// Get current time-based booking counts
+const active_bookings = lotTotals.active_bookings;
+const overstay_bookings = lotTotals.overstay_bookings;
     // Get total revenue (sum of completed payments)
     const revenueResult = await getRow(
       `SELECT SUM(p.amount) as total 
@@ -268,7 +246,7 @@ class Organization {
     
     // Calculate occupancy rate (percentage of slots occupied)
     // Occupied slots should include both active AND overstay bookings
-    const occupied_slots = active_bookings + overstay_bookings;
+    const occupied_slots = lotTotals.occupied_slots;
     const occupancy_rate = total_slots > 0 
       ? ((occupied_slots / total_slots) * 100).toFixed(2)
       : 0;
@@ -293,7 +271,7 @@ class Organization {
     const organizations = await getAllRows(
       `SELECT id, org_name, admin_name, admin_email, address, 
               visitor_hourly_rate, member_parking_free, created_at, 
-              parking_rules, operating_hours
+            parking_rules, operating_hours, organization_category
        FROM organizations 
        ORDER BY org_name ASC`
     );
@@ -301,15 +279,8 @@ class Organization {
     // Get slot counts from parking_lots for each organization
     const orgsWithSlots = await Promise.all(
       organizations.map(async (org) => {
-        const slotCounts = await getRow(
-          `SELECT 
-            COALESCE(SUM(total_slots), 0) as total_slots,
-            COALESCE(SUM(available_slots), 0) as available_slots
-           FROM parking_lots
-           WHERE organization_id = ? AND is_active = 1`,
-          [org.id]
-        );
-        
+        const slotCounts = await require('./ParkingLot').getOrganizationTotalSlots(org.id);
+
         return {
           ...org,
           total_slots: slotCounts?.total_slots || 0,

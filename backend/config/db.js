@@ -118,7 +118,98 @@ const initializeDatabase = async () => {
 
     console.log('[DB SUCCESS] ✓ Database initialization completed successfully!');
     console.log('[DB INFO] All tables and indexes created');
+
+// AI organization category migration
+
+const columns = await getAllRows(
+  'PRAGMA table_info(organizations)'
+);
+
+const hasCategory = columns.some(
+  column => column.name === 'organization_category'
+);
+
+if (!hasCategory) {
+
+  await runQuery('BEGIN TRANSACTION');
+
+  try {
+
+    await runQuery(`
+      ALTER TABLE organizations
+      ADD COLUMN organization_category TEXT
+      NOT NULL DEFAULT 'general'
+      CHECK (
+        organization_category IN (
+          'college',
+          'mall',
+          'hospital',
+          'office',
+          'general'
+        )
+      )
+    `);
+
+    await runQuery(`
+      UPDATE organizations
+      SET organization_category = CASE
+        WHEN LOWER(TRIM(org_name)) = 'central hospital'
+          THEN 'hospital'
+
+        WHEN LOWER(TRIM(org_name)) = 'city mall'
+          THEN 'mall'
+
+        WHEN LOWER(TRIM(org_name)) IN (
+          'corporate tower',
+          'tech corp plaza'
+        )
+          THEN 'office'
+
+        WHEN LOWER(TRIM(org_name)) IN (
+          'vit college',
+          'viit campus'
+        )
+          THEN 'college'
+
+        ELSE 'general'
+      END
+    `);
+
+    await runQuery('COMMIT');
+
+    console.log(
+      '[AI SUCCESS] Organization categories added successfully'
+    );
+
+  } catch (error) {
+
+    await runQuery('ROLLBACK');
+    throw error;
+
+  }
+
+}
     
+    // Idempotent migration for optional dynamic pricing. Existing rates stay unchanged.
+    const pricingColumns = await getAllRows('PRAGMA table_info(organizations)');
+    const pricingFields = [
+      ['dynamic_pricing_enabled', 'INTEGER NOT NULL DEFAULT 0 CHECK(dynamic_pricing_enabled IN (0,1))'],
+      ['dynamic_min_percent', 'INTEGER NOT NULL DEFAULT 80 CHECK(dynamic_min_percent BETWEEN 50 AND 100)'],
+      ['dynamic_max_percent', 'INTEGER NOT NULL DEFAULT 150 CHECK(dynamic_max_percent BETWEEN 100 AND 200)']
+    ];
+    await runQuery('BEGIN TRANSACTION');
+    try {
+      for (const [name, definition] of pricingFields) {
+        if (!pricingColumns.some(column => column.name === name)) {
+          await runQuery(`ALTER TABLE organizations ADD COLUMN ${name} ${definition}`);
+        }
+      }
+      await runQuery('COMMIT');
+    } catch (error) {
+      await runQuery('ROLLBACK');
+      throw error;
+    }
+
     return { success: true, message: 'Database initialized successfully' };
   } catch (error) {
     console.error('[DB ERROR] Database initialization failed:', error.message);

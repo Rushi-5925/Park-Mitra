@@ -318,12 +318,6 @@ router.post('/assign-slot-walkin', verifyToken, checkWatchman, async (req, res, 
       throw new BadRequestError('user_id, vehicle_number, and estimated_duration are required');
     }
     
-    // Check slot availability
-    const slotsAvailable = await checkSlotAvailability(organization_id);
-    if (!slotsAvailable) {
-      throw new ConflictError('No parking slots available');
-    }
-    
     // Get organization for rate calculation
     const organization = await findOrgById(organization_id);
     
@@ -334,6 +328,9 @@ router.post('/assign-slot-walkin', verifyToken, checkWatchman, async (req, res, 
     const booking_start_time = new Date().toISOString();
     const booking_end_time = new Date(Date.now() + estimated_duration * 60 * 60 * 1000).toISOString();
     
+    if (!(await checkSlotAvailability(organization_id, booking_start_time, booking_end_time))) {
+      throw new ConflictError('No parking slots available for this time period');
+    }
     // Try assign slot from parking lots in priority order
     const lots = await ParkingLot.getParkingLotsByOrganization(organization_id);
     if (!lots || lots.length === 0) {
@@ -343,7 +340,7 @@ router.post('/assign-slot-walkin', verifyToken, checkWatchman, async (req, res, 
     let slotInfo = null;
     let chosenLot = null;
     for (const lot of lots) {
-      if (!lot.is_active || lot.available_slots <= 0) continue;
+      if (!lot.is_active) continue;
       slotInfo = await ParkingLot.getNextAvailableSlotInLot(lot.lot_id, organization_id, booking_start_time, booking_end_time);
       if (slotInfo) {
         chosenLot = lot;

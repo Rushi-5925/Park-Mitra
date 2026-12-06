@@ -14,11 +14,28 @@ const {
 const { findById: findOrgById, updateAvailableSlots } = require('../models/Organization');
 const { findById: findUserById } = require('../models/User');
 const ParkingLot = require('../models/ParkingLot');
+const { range, parseBookingTime, utc, overlaps, vehicleSQL, normalizeVehicle } = require('../utils/parkingAvailability');
+const { quoteForBooking, samePrice } = require('../utils/dynamicPricing');
 const { verifyToken } = require('../middleware/auth');
+const { refreshBookingStatuses } = require('../utils/bookingLifecycle');
 const { validateBooking } = require('../middleware/validation');
 const { generateQRCode } = require('../utils/qrGenerator');
 const { runQuery, getRow, getAllRows } = require('../config/db');
 const { BadRequestError, NotFoundError, ConflictError, ForbiddenError } = require('../middleware/errorHandler');
+
+/** Quote the amount for this user and selected booking interval. */
+router.post('/price-quote', verifyToken, async (req, res, next) => {
+  try {
+    const { organization_id, booking_start_time, booking_end_time } = req.body;
+    const id = Number(organization_id);
+    if (!Number.isInteger(id) || id <= 0) throw new BadRequestError('Please select an organization.');
+    const user = await findUserById(req.user.user_id);
+    const organization = await findOrgById(id);
+    if (!user || !organization) throw new NotFoundError('User or organization not found.');
+    const pricing = await quoteForBooking(organization, user, booking_start_time, booking_end_time);
+    res.json({ success: true, data: pricing });
+  } catch (error) { next(error); }
+});
 
 /**
  * POST /api/bookings/create
@@ -27,11 +44,13 @@ const { BadRequestError, NotFoundError, ConflictError, ForbiddenError } = requir
 router.post('/create', verifyToken, validateBooking, async (req, res, next) => {
   try {
     const {
-      organization_id,
+      organization_id: rawOrganizationId,
       vehicle_number,
       booking_start_time,
       booking_end_time
     } = req.body;
+    const organization_id = Number(rawOrganizationId);
+    if (!Number.isInteger(organization_id) || organization_id <= 0) throw new BadRequestError('Please select an organization.');
     
     // 🔍 DETAILED LOGGING: Booking creation attempt
     console.log('\n' + '🅿️'.repeat(35));
@@ -60,7 +79,7 @@ router.post('/create', verifyToken, validateBooking, async (req, res, next) => {
     
     // Check slot availability
     console.log('🔍 Checking slot availability for organization:', organization_id);
-    const slotsAvailable = await checkSlotAvailability(organization_id, booking_start_time);
+    const slotsAvailable = await checkSlotAvailability(organization_id, booking_start_time, booking_end_time);
     if (!slotsAvailable) {
       console.log('❌ No slots available');
       throw new ConflictError('No parking slots available');
@@ -78,27 +97,25 @@ router.post('/create', verifyToken, validateBooking, async (req, res, next) => {
     console.log('✅ Organization found:', organization.org_name);
     
     // Calculate duration in hours
-    const start = new Date(booking_start_time);
-    const end = new Date(booking_end_time);
+    const { start: startISO, end: endISO } = range(booking_start_time, booking_end_time);
+    const start = new Date(startISO);
+    const end = new Date(endISO);
+    if (end <= new Date()) throw new BadRequestError('Booking end time must be in the future');
     const duration_hours = Math.ceil((end - start) / (1000 * 60 * 60));
     
     if (duration_hours <= 0) {
       throw new BadRequestError('Invalid booking times: end time must be after start time');
     }
     
-    // Calculate amount based on user_type and organization
-    let amount = 0;
-    if (user.user_type === 'organization_member' && user.organization_id === organization_id) {
-      // Free parking for organization members at THEIR OWN organization
-      amount = 0;
-    } else {
-      // Paid parking for:
-      // 1. Visitors (user_type === 'visitor')
-      // 2. Walk-ins (user_type === 'walk_in')
-      // 3. Organization members visiting OTHER organizations (user.organization_id !== organization_id)
-      amount = duration_hours * organization.visitor_hourly_rate;
+    // Recalculate on the server before creating a booking. A changed quote requires user review.
+    const pricing = await quoteForBooking(organization, user, booking_start_time, booking_end_time);
+    const amount = pricing.total_amount;
+    if (pricing.pricing_mode === 'dynamic' || req.body.amount !== undefined) {
+      if (!samePrice(req.body.amount, amount)) {
+        throw new ConflictError('Parking price changed. Refresh the price and confirm again.');
+      }
     }
-    
+
     // Assign slot_number with parking lot based allocation
     // Get all parking lots for this organization (sorted by priority)
     const parkingLots = await ParkingLot.getParkingLotsByOrganization(organization_id, true);
@@ -113,7 +130,7 @@ router.post('/create', verifyToken, validateBooking, async (req, res, next) => {
     
     for (const lot of parkingLots) {
       // Skip inactive lots or lots with no available slots
-      if (!lot.is_active || lot.available_slots <= 0) {
+      if (!lot.is_active) {
         console.log(`🅿️  Skipping lot ${lot.lot_name} (Active: ${lot.is_active}, Available: ${lot.available_slots})`);
         continue;
       }
@@ -191,6 +208,7 @@ router.post('/create', verifyToken, validateBooking, async (req, res, next) => {
       data: {
         booking: {
           ...booking,
+          pricing,
           qr_code_data
         }
       }
@@ -387,7 +405,8 @@ router.post('/mark-exit', verifyToken, async (req, res, next) => {
     
     // Calculate final amount based on actual duration if payment pending
     let finalAmount = booking.amount;
-    if (booking.payment_status === 'pending' && booking.entry_time) {
+    const bookingUser = await findUserById(booking.user_id);
+    if (bookingUser?.user_type === 'walk_in' && booking.payment_status === 'pending' && booking.entry_time) {
       const organization = await findOrgById(booking.organization_id);
       const entryDate = new Date(booking.entry_time);
       const exitDate = new Date(exit_time);
@@ -457,22 +476,16 @@ router.get('/check-availability/:orgId', async (req, res, next) => {
       throw new NotFoundError('Organization not found');
     }
     
-    // Check slot availability
-    const isAvailable = await checkSlotAvailability(orgId);
-    
-    // Return available slot count
-    res.json({
-      success: true,
-      data: {
-        organization_id: parseInt(orgId),
-        organization_name: organization.org_name,
-        total_slots: organization.total_slots,
-        available_slots: organization.available_slots,
-        is_available: isAvailable,
-        occupancy_rate: ((organization.total_slots - organization.available_slots) / organization.total_slots * 100).toFixed(2)
-      }
-    });
-    
+    const { booking_start_time, booking_end_time } = req.query;
+    const totals = await ParkingLot.getOrganizationTotalSlots(orgId,
+      booking_start_time ?? null, booking_end_time ?? null);
+    res.json({ success: true, data: {
+      organization_id: Number(orgId), organization_name: organization.org_name,
+      total_slots: totals.total_slots, available_slots: totals.available_slots,
+      is_available: totals.available_slots > 0,
+      occupancy_rate: totals.total_slots ? ((totals.total_slots - totals.available_slots) / totals.total_slots * 100).toFixed(2) : '0.00'
+    }});
+
   } catch (error) {
     next(error);
   }
@@ -508,32 +521,16 @@ router.post('/check-extension/:bookingId', verifyToken, async (req, res, next) =
     }
     
     // Calculate new end time
-    const currentEndTime = new Date(booking.booking_end_time);
+    const currentEndTime = parseBookingTime(booking.booking_end_time);
     const newEndTime = new Date(currentEndTime.getTime() + (extension_hours * 60 * 60 * 1000));
     
     // Check if the same slot is available for the extension period
-    const conflictingSql = `
-      SELECT COUNT(*) as count
-      FROM bookings
-      WHERE organization_id = ?
-        AND slot_number = ?
-        AND id != ?
-        AND booking_status = 'active'
-        AND (
-          (booking_start_time <= ? AND booking_end_time > ?)
-          OR (booking_start_time < ? AND booking_end_time >= ?)
-          OR (booking_start_time >= ? AND booking_end_time <= ?)
-        )
-    `;
-    
-    const conflictResult = await getRow(conflictingSql, [
-      booking.organization_id,
-      booking.slot_number,
-      bookingId,
-      currentEndTime.toISOString(), currentEndTime.toISOString(),
-      newEndTime.toISOString(), newEndTime.toISOString(),
-      currentEndTime.toISOString(), newEndTime.toISOString()
-    ]);
+    const conflictResult = await getRow(`SELECT COUNT(*) AS count FROM bookings b
+      WHERE b.id != ? AND ((b.organization_id = ? AND b.slot_number = ? AND
+        (b.parking_lot_id IS ? OR b.parking_lot_id IS NULL OR ? IS NULL)) OR ${vehicleSQL('b')} = ?)
+      AND ${overlaps('b')}`,
+      [bookingId, booking.organization_id, booking.slot_number, booking.parking_lot_id,
+       booking.parking_lot_id, normalizeVehicle(booking.vehicle_number), newEndTime.toISOString(), currentEndTime.toISOString()]);
     
     const canExtendSameSlot = conflictResult.count === 0;
     
@@ -601,32 +598,16 @@ router.put('/extend/:bookingId', verifyToken, async (req, res, next) => {
     }
     
     // Calculate new end time
-    const currentEndTime = new Date(booking.booking_end_time);
+    const currentEndTime = parseBookingTime(booking.booking_end_time);
     const newEndTime = new Date(currentEndTime.getTime() + (extension_hours * 60 * 60 * 1000));
     
     // Double-check slot availability
-    const conflictingSql = `
-      SELECT COUNT(*) as count
-      FROM bookings
-      WHERE organization_id = ?
-        AND slot_number = ?
-        AND id != ?
-        AND booking_status = 'active'
-        AND (
-          (booking_start_time <= ? AND booking_end_time > ?)
-          OR (booking_start_time < ? AND booking_end_time >= ?)
-          OR (booking_start_time >= ? AND booking_end_time <= ?)
-        )
-    `;
-    
-    const conflictResult = await getRow(conflictingSql, [
-      booking.organization_id,
-      booking.slot_number,
-      bookingId,
-      currentEndTime.toISOString(), currentEndTime.toISOString(),
-      newEndTime.toISOString(), newEndTime.toISOString(),
-      currentEndTime.toISOString(), newEndTime.toISOString()
-    ]);
+    const conflictResult = await getRow(`SELECT COUNT(*) AS count FROM bookings b
+      WHERE b.id != ? AND ((b.organization_id = ? AND b.slot_number = ? AND
+        (b.parking_lot_id IS ? OR b.parking_lot_id IS NULL OR ? IS NULL)) OR ${vehicleSQL('b')} = ?)
+      AND ${overlaps('b')}`,
+      [bookingId, booking.organization_id, booking.slot_number, booking.parking_lot_id,
+       booking.parking_lot_id, normalizeVehicle(booking.vehicle_number), newEndTime.toISOString(), currentEndTime.toISOString()]);
     
     if (conflictResult.count > 0) {
       throw new ConflictError('Slot is no longer available for extension. Please book a new slot.');
@@ -656,15 +637,17 @@ router.put('/extend/:bookingId', verifyToken, async (req, res, next) => {
           duration_hours = ?,
           amount = ?,
           updated_at = CURRENT_TIMESTAMP
-      WHERE id = ?
+      WHERE id = ? AND booking_status = 'active' AND booking_end_time = ?
+        AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.id != ?
+          AND ((b.organization_id = ? AND b.slot_number = ? AND
+            (b.parking_lot_id IS ? OR b.parking_lot_id IS NULL OR ? IS NULL)) OR ${vehicleSQL('b')} = ?)
+          AND ${overlaps('b')})
     `;
-    
-    await runQuery(updateSql, [
-      newEndTime.toISOString(),
-      newDuration,
-      newAmount,
-      bookingId
-    ]);
+    const updated = await runQuery(updateSql, [newEndTime.toISOString(), newDuration, newAmount,
+      bookingId, booking.booking_end_time, bookingId, booking.organization_id, booking.slot_number,
+      booking.parking_lot_id, booking.parking_lot_id, normalizeVehicle(booking.vehicle_number),
+      newEndTime.toISOString(), currentEndTime.toISOString()]);
+    if (!updated.changes) throw new ConflictError('Booking changed or the extension time is no longer available.');
     
     // Get updated booking
     const updatedBooking = await findById(bookingId);
@@ -691,61 +674,8 @@ router.put('/extend/:bookingId', verifyToken, async (req, res, next) => {
  */
 router.post('/auto-expire', verifyToken, async (req, res, next) => {
   try {
-    // Get current time in local timezone format (matching how bookings are stored)
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = String(now.getMonth() + 1).padStart(2, '0');
-    const day = String(now.getDate()).padStart(2, '0');
-    const hours = String(now.getHours()).padStart(2, '0');
-    const minutes = String(now.getMinutes()).padStart(2, '0');
-    const nowLocal = `${year}-${month}-${day}T${hours}:${minutes}`;
-    
-    console.log('[AUTO-EXPIRE] Current time (local):', nowLocal);
-    
-    // 1. Activate confirmed bookings that have started
-    const activateQuery = `
-      SELECT id, organization_id FROM bookings
-      WHERE booking_status = 'confirmed'
-        AND booking_start_time <= ?
-    `;
-    
-    const bookingsToActivate = await getAllRows(activateQuery, [nowLocal]);
-    console.log('[AUTO-EXPIRE] Bookings to activate:', bookingsToActivate.length);
-    
-    // Update booking status to active and decrement available_slots
-    for (const booking of bookingsToActivate) {
-      await runQuery(
-        `UPDATE bookings SET booking_status = 'active', updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-        [booking.id]
-      );
-      
-      // Decrement available_slots when booking becomes active
-      await updateAvailableSlots(booking.organization_id, -1);
-    }
-    
-    console.log('[AUTO-EXPIRE] Activated bookings:', bookingsToActivate.length);
-    
-    // 2. Find all active bookings where end time has passed (OVERSTAY - Parking Violation)
-    // These bookings are still occupying slots even after their time is up
-    const overstayQuery = `
-      UPDATE bookings
-      SET booking_status = 'overstay',
-          updated_at = CURRENT_TIMESTAMP
-      WHERE booking_status = 'active'
-        AND booking_end_time < ?
-    `;
-    
-    const overstayResult = await runQuery(overstayQuery, [nowLocal]);
-    console.log('[AUTO-EXPIRE] Overstay bookings:', overstayResult.changes || 0);
-    
-    res.json({
-      success: true,
-      message: 'Booking statuses updated',
-      data: {
-        activated_count: bookingsToActivate.length,
-        overstay_count: overstayResult.changes || 0
-      }
-    });
+    const result = await refreshBookingStatuses();
+    res.json({ success: true, message: 'Booking statuses updated', data: result });
     
   } catch (error) {
     next(error);
@@ -773,9 +703,13 @@ router.post('/mark-exit-with-penalty/:bookingId', verifyToken, async (req, res, 
       throw new ForbiddenError('You can only mark exit for your own bookings');
     }
     
+    if (!booking.entry_time || booking.exit_time || !['active', 'overstay'].includes(booking.booking_status)) {
+      throw new BadRequestError('No checked-in vehicle with an outstanding overstay');
+    }
+
     // Calculate overstay duration and penalty
     const now = new Date();
-    const endTime = new Date(booking.booking_end_time);
+    const endTime = parseBookingTime(booking.booking_end_time);
     const overstayMinutes = Math.ceil((now - endTime) / (1000 * 60)); // Minutes overstayed
     
     if (overstayMinutes <= 0) {
@@ -847,16 +781,16 @@ router.post('/calculate-penalties', verifyToken, async (req, res, next) => {
       SELECT b.*, o.visitor_hourly_rate
       FROM bookings b
       JOIN organizations o ON b.organization_id = o.id
-      WHERE b.booking_status = 'overstay'
+      WHERE b.booking_status = 'overstay' AND b.entry_time IS NOT NULL AND b.exit_time IS NULL
     `;
     
-    const overstayBookings = await runQuery(overstayQuery);
+    const overstayBookings = await getAllRows(overstayQuery);
     const now = new Date();
     let updatedCount = 0;
     
     // Calculate penalty for each overstay booking
     for (const booking of overstayBookings) {
-      const endTime = new Date(booking.booking_end_time);
+      const endTime = parseBookingTime(booking.booking_end_time);
       const overstayMinutes = Math.ceil((now - endTime) / (1000 * 60));
       
       if (overstayMinutes > 0) {
@@ -916,9 +850,13 @@ router.post('/pay-penalty-and-rebook/:bookingId', verifyToken, async (req, res, 
       throw new ForbiddenError('You can only pay penalty for your own bookings');
     }
     
+    if (!booking.entry_time || booking.exit_time) {
+      throw new BadRequestError('No checked-in vehicle with an outstanding overstay');
+    }
+
     // Calculate current penalty
     const now = new Date();
-    const endTime = new Date(booking.booking_end_time);
+    const endTime = parseBookingTime(booking.booking_end_time);
     const overstayMinutes = Math.ceil((now - endTime) / (1000 * 60));
     
     // Check if booking qualifies for penalty payment

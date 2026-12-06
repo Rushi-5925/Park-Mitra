@@ -40,6 +40,15 @@ router.post('/simulate-online', verifyToken, async (req, res, next) => {
       throw new ForbiddenError('You can only make payments for your own bookings');
     }
     
+    // Always charge the locked server-side booking amount, not a caller supplied price.
+    const lockedAmount = Number(booking.amount);
+    if (typeof amount !== 'number' || !Number.isFinite(amount) || Math.abs(amount - lockedAmount) > 0.000001 || !Number.isFinite(lockedAmount) || lockedAmount <= 0) {
+      throw new BadRequestError('Payment amount must match the confirmed booking price.');
+    }
+    if (booking.booking_status === 'cancelled' || booking.payment_status === 'completed') {
+      throw new BadRequestError('This booking cannot be paid again.');
+    }
+
     // Simulate 2-second processing delay
     await new Promise(resolve => setTimeout(resolve, 2000));
     
@@ -51,7 +60,7 @@ router.post('/simulate-online', verifyToken, async (req, res, next) => {
     }
     
     // Call Payment.simulateOnlinePayment with payment method type
-    const paymentResult = await simulateOnlinePayment(booking_id, amount, payment_method_type);
+    const paymentResult = await simulateOnlinePayment(booking_id, lockedAmount, payment_method_type);
     
     // Return success response with transaction details
     res.json({

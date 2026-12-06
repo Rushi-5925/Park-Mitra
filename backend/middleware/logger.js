@@ -39,6 +39,7 @@ const sanitizeBody = (body) => {
   if (!body || typeof body !== 'object') return body;
   
   const sanitized = { ...body };
+  if (typeof sanitized.image === 'string') sanitized.image = '[IMAGE REDACTED]';
   const sensitiveFields = ['password', 'token', 'secret', 'creditCard', 'ssn'];
   
   sensitiveFields.forEach(field => {

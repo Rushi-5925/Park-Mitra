@@ -1,5 +1,7 @@
 const { runQuery, getRow, getAllRows } = require('../config/db');
 const { updateAvailableSlots } = require('./Organization');
+const { range, overlaps, normalizeVehicle, vehicleSQL, parseBookingTime, utc } = require('../utils/parkingAvailability');
+const { ConflictError, BadRequestError } = require('../middleware/errorHandler');
 
 class Booking {
   /**
@@ -52,28 +54,15 @@ class Booking {
       console.log('✅ User found - Type:', user.user_type, '| Org:', user.organization_id);
     }
     
-    // Check if slot is already occupied by an active or confirmed booking
-    console.log('🔍 Checking if slot', slot_number, 'is already occupied...');
-    const existingBooking = await getRow(
-      `SELECT id, vehicle_number, booking_status FROM bookings 
-       WHERE organization_id = ? 
-       AND slot_number = ? 
-       AND booking_status NOT IN ('completed', 'cancelled')`,
-      [organization_id, slot_number]
-    );
-    
-    if (existingBooking) {
-      console.log('❌ SLOT ALREADY OCCUPIED!');
-      console.log('   Existing Booking ID:', existingBooking.id);
-      console.log('   Vehicle:', existingBooking.vehicle_number);
-      console.log('   Status:', existingBooking.booking_status);
-      throw new Error(`Slot ${slot_number} is already occupied. Please choose another slot.`);
-    }
-    console.log('✅ Slot is available');
-    
+    const period = range(booking_start_time, booking_end_time);
+    vehicle_number = normalizeVehicle(vehicle_number);
+    const duplicate = await getRow(`SELECT id FROM bookings b WHERE ${vehicleSQL('b')} = ? AND ${overlaps('b')} LIMIT 1`,
+      [vehicle_number, period.end, period.start]);
+    if (duplicate) throw new ConflictError('This vehicle already has an overlapping booking. Cancel it or choose another time.');
+
     // Calculate payment_status: 'completed' for members, 'pending' for visitors
     let payment_status = 'pending';
-    if (user && user.user_type === 'organization_member' && user.organization_id === organization_id) {
+    if (Number(amount) === 0 || (user && user.user_type === 'organization_member' && Number(user.organization_id) === Number(organization_id))) {
       payment_status = 'completed'; // Free parking for members
     }
     console.log('🎫 Payment Status:', payment_status);
@@ -81,7 +70,7 @@ class Booking {
     // Determine booking_status based on start time
     // If booking starts in the future, it's 'confirmed' (scheduled)
     // If booking starts now or in the past, it's 'active' (ongoing)
-    const startTime = new Date(booking_start_time);
+    const startTime = parseBookingTime(booking_start_time);
     const currentTime = new Date();
     const booking_status = startTime > currentTime ? 'confirmed' : 'active';
     console.log('🎫 Booking Status:', booking_status, '(Start:', startTime.toISOString(), '| Current:', currentTime.toISOString() + ')');
@@ -91,7 +80,14 @@ class Booking {
       user_id, organization_id, parking_lot_id, vehicle_number, slot_number,
       booking_start_time, booking_end_time, duration_hours, amount,
       payment_status, booking_status
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+     ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+      WHERE NOT EXISTS (
+        SELECT 1 FROM bookings b WHERE
+          ((b.organization_id = ? AND b.slot_number = ? AND
+            (b.parking_lot_id IS ? OR b.parking_lot_id IS NULL OR ? IS NULL))
+           OR ${vehicleSQL('b')} = ?)
+          AND ${overlaps('b')}
+      )`;
     
     const params = [
       user_id,
@@ -104,7 +100,9 @@ class Booking {
       duration_hours,
       amount,
       payment_status,
-      booking_status
+      booking_status,
+      organization_id, slot_number, parking_lot_id, parking_lot_id, vehicle_number,
+      period.end, period.start
     ];
     
     console.log('🎫 SQL Query:', sql);
@@ -124,6 +122,7 @@ class Booking {
     console.log('🎫'.repeat(35) + '\n');
     
     const result = await runQuery(sql, params);
+    if (!result.changes) throw new ConflictError('Slot or vehicle was booked for an overlapping time. Please check availability again.');
     
     console.log('✅ Booking inserted with ID:', result.lastID);
     
@@ -216,8 +215,8 @@ class Booking {
     const now = new Date();
     for (const booking of bookings) {
       if (booking.booking_status === 'confirmed') {
-        const startTime = new Date(booking.booking_start_time);
-        if (startTime <= now) {
+        const startTime = parseBookingTime(booking.booking_start_time);
+        if (startTime <= now && parseBookingTime(booking.booking_end_time) > now) {
           // Update status to active
           await runQuery(
             'UPDATE bookings SET booking_status = ? WHERE id = ?',
@@ -315,11 +314,16 @@ class Booking {
    * @returns {Object} Updated booking
    */
   static async markEntry(booking_id, entry_time) {
-    await runQuery(
-      'UPDATE bookings SET entry_time = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+    const updated = await runQuery(
+      `UPDATE bookings SET entry_time = ?, booking_status = 'active', updated_at = CURRENT_TIMESTAMP
+       WHERE id = ? AND booking_status IN ('confirmed','active')
+       AND entry_time IS NULL AND exit_time IS NULL
+       AND ${utc('booking_start_time')} <= julianday('now')
+       AND ${utc('booking_end_time')} > julianday('now')`,
       [entry_time, booking_id]
     );
-    
+    if (!updated.changes) throw new BadRequestError('Booking is not currently valid for entry or is already checked in');
+
     return await this.findById(booking_id);
   }
 
@@ -358,17 +362,13 @@ class Booking {
    * @param {string} requested_time - Requested booking time (optional)
    * @returns {boolean} True if slots available, false otherwise
    */
-  static async checkSlotAvailability(organization_id, requested_time = null) {
-    const org = await getRow(
-      'SELECT available_slots FROM organizations WHERE id = ?',
-      [organization_id]
-    );
-    
-    if (!org) {
-      return false;
-    }
-    
-    return org.available_slots > 0;
+  static async checkSlotAvailability(organization_id, requested_time = null, end_time = null) {
+    const ParkingLot = require('./ParkingLot');
+    // Legacy one-time callers use current availability. Full ranges must supply both boundaries.
+    const totals = requested_time && end_time
+      ? await ParkingLot.getOrganizationTotalSlots(organization_id, requested_time, end_time)
+      : await ParkingLot.getOrganizationTotalSlots(organization_id);
+    return totals.available_slots > 0;
   }
 
   /**

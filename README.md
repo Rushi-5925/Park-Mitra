@@ -1,188 +1,219 @@
+# ParkMitra — AI-Powered Smart Parking Management System
 
-# 🚗 ParkMitra – Smart Parking Management System
+ParkMitra is a full-stack parking reservation and management application for colleges, shopping malls, hospitals, offices and other organizations. This extended fork combines online reservations, live parking availability, QR-based gate verification and machine-learning-assisted parking decisions.
 
-A full-stack web application designed to simplify parking
-slot management, online reservations, and vehicle tracking.
+> **Project status:** Locally tested academic prototype. AWS deployment and public HTTPS testing are pending. Payments are simulated; the forecasting model is trained on synthetic data.
 
-## 📌 Project Overview
+## Features
 
-ParkMitra helps organizations manage parking spaces
-efficiently and allows visitors to book parking slots
-through an online platform.
+| Visitor / Member | Organization Admin | Watchman |
+| --- | --- | --- |
+| Search organizations and parking lots | Register and configure organizations | Scan visitor QR parking passes |
+| Check availability for a selected time range | Manage lots, members and watchmen | Scan or upload vehicle number plate images |
+| Reserve parking and view booking history | Monitor live availability and bookings | Verify matching bookings and confirm entry/exit |
+| View price quotes and simulated payments | Configure base rates and dynamic pricing limits | Assist walk-in visitors and handle gate operations |
+| Access AI forecasts and parking assistant | View analytics and overstay records | Verify OCR suggestions before confirming |
 
-## ✨ Key Features
+## AI capabilities
 
-- Organization registration and admin authentication
-- Role-based access control
-- Parking lot and slot management
-- Online parking reservations
-- Parking availability monitoring
-- QR code-based parking passes
-- Simulated payment processing
-- Admin dashboard and analytics
-- Member and watchman management
-- Booking history and overstay monitoring
+| Feature | Implementation |
+| --- | --- |
+| Parking availability prediction | Random Forest regression estimates occupancy and available spaces using organization category, hour, weekday, weekend indicator and month. |
+| Intelligent parking recommendation | Ranks forecast time slots using predicted availability, selected time and organization operating hours. |
+| Parking assistant | English, intent-based conversational interface using existing organization data and forecast APIs. No paid LLM API is required. |
+| Dynamic pricing | Uses predicted demand and configurable pricing bounds to quote visitor rates. Admins can disable it; confirmed booking prices are retained. |
+| Automatic number plate recognition (ANPR) | EasyOCR and OpenCV provide camera/upload recognition, a 10-second automatic scanning window and candidate booking matching. Watchmen verify detected numbers before gate actions. |
 
-## 🛠️ Technology Stack
+The prediction and pricing features share the same Random Forest model. Recommendations and pricing rules use model outputs; they are not separately trained models. The ANPR feature uses pretrained OCR. OCR results can be incorrect, and scanning speed depends on hardware and image quality.
 
-| Component | Technology |
-|-----------|------------|
-| Frontend | React.js, Tailwind CSS |
-| Backend | Node.js, Express.js |
+## Technology stack
+
+| Layer | Technologies |
+| --- | --- |
+| Frontend | React, Tailwind CSS, Recharts |
+| Backend | Node.js, Express, REST APIs |
 | Database | SQLite |
-| Authentication | JWT, bcrypt |
-| API | REST API |
-| Development | VS Code, Git, GitHub |
+| Authentication | JWT, bcrypt, role-based access |
+| AI service | Python, FastAPI, Uvicorn |
+| Machine learning | scikit-learn, pandas, NumPy, joblib |
+| Computer vision | EasyOCR, OpenCV, PyTorch |
+| Gate verification | QR codes and browser camera access |
+| Deployment target | AWS EC2, Nginx, HTTPS, systemd, EBS |
 
-## 🏗️ System Architecture
+## Architecture
 
-User → React Frontend → Express REST API → SQLite Database
+```mermaid
+flowchart TD
+    U[Visitor / Admin / Watchman] --> R[React frontend]
+    R --> E[Node.js / Express API]
+    E --> D[(SQLite database)]
+    E --> A[Python / FastAPI AI service]
+    A --> M[Random Forest V2]
+    A --> O[EasyOCR / OpenCV]
+    E --> P[Booking, pricing and gate workflows]
+```
 
-## 🚀 Installation and Setup
+For AWS, the intended configuration is an HTTPS reverse proxy serving the React build and forwarding API requests to Express. Express communicates with FastAPI privately; SQLite and model files are stored on persistent storage.
 
-### 1. Clone the repository
+## Repository structure
 
-```bash
+```text
+Park-Mitra/
+├── ai-service/
+│   ├── main.py
+│   ├── anpr.py
+│   ├── generate_dataset.py
+│   ├── train_model_v2.py
+│   └── requirements.txt
+├── backend/
+│   ├── config/
+│   ├── database/
+│   ├── middleware/
+│   ├── models/
+│   ├── routes/
+│   └── utils/
+├── frontend/
+│   ├── public/
+│   └── src/
+├── docs/
+│   └── FILE-MAP.md
+├── screenshots/
+├── .env.example
+├── .gitignore
+├── package.json
+├── package-lock.json
+└── server.js
+```
+
+See [the file map](docs/FILE-MAP.md) for feature-specific source paths and maintenance notes. Local environments, database files, generated datasets and model weights are intentionally excluded from Git.
+
+## Local setup (Windows PowerShell)
+
+### 1. Prerequisites and dependencies
+
+The local development environment was verified with Node.js 22.23.2 and Python 3.13.15. Git and a camera-enabled browser are also recommended.
+
+```powershell
 git clone https://github.com/Rushi-5925/Park-Mitra.git
 cd Park-Mitra
+# Until the feature branch is merged, select it after it is published:
+git switch feature/ai-parking-prediction
+npm ci
+npm --prefix frontend ci
 ```
 
-### 2. Install backend dependencies
+### 2. Environment configuration
 
-```bash
-npm install
-```
-
-### 3. Install frontend dependencies
-
-```bash
-cd frontend
-npm install
-cd ..
-```
-
-### 4. Configure environment variables
-
-For Windows PowerShell:
+For a fresh checkout, copy the example file and edit the local configuration:
 
 ```powershell
 Copy-Item .env.example .env
 ```
 
-Configure the environment variables as required.
-Never commit the .env file.
+Example settings (replace the JWT secret with a strong random secret):
 
-### 5. Initialize the database
-
-```bash
-npm run setup-db
+```dotenv
+PORT=5000
+NODE_ENV=development
+JWT_SECRET=replace_with_a_strong_random_secret
+FRONTEND_URL=http://localhost:3000
+AI_SERVICE_URL=http://127.0.0.1:8000
+DB_PATH=./parkmitra.db
 ```
 
-### 6. Start the backend
+`REACT_APP_API_BASE_URL=http://localhost:5000/api` may be set in `frontend/.env.local` if needed. Never commit actual secrets or existing private databases.
 
-```bash
+### 3. Prepare the AI service
+
+In a separate PowerShell terminal, from the repository root:
+
+```powershell
+cd ai-service
+python -m venv venv
+.\venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python -m pip check
+python generate_dataset.py
+python train_model_v2.py
+```
+
+The training scripts regenerate the synthetic dataset and Random Forest model locally. The EasyOCR detection and recognition weights can be downloaded before starting the server:
+
+```powershell
+python -c "import easyocr; easyocr.Reader(['en'], gpu=False); print('OCR ready')"
+python -m uvicorn main:app --host 127.0.0.1 --port 8000
+```
+
+### 4. Start backend and frontend
+
+In another terminal, from the project root:
+
+```powershell
 npm run dev
 ```
 
-### 7. Start the frontend
+The backend initializes the database on startup. Register a test organization through the interface. For intentionally seeded local demo data, the project also provides `npm run setup-db`; do not run seed or reset scripts against an existing production database.
 
-Open another terminal in the project directory:
+In a third terminal, from the project root:
 
-```bash
+```powershell
 npm run client
 ```
 
-Frontend: http://localhost:3000
+| Service | Local URL |
+| --- | --- |
+| Web application | http://localhost:3000 |
+| Backend health | http://localhost:5000/api/health |
+| AI API documentation | http://127.0.0.1:8000/docs |
 
-Backend: http://localhost:5000
+### 5. Build the frontend
 
-## 🔐 Admin Account Setup
+```powershell
+npm --prefix frontend run build
+```
 
-Use the Register Organization option to create a new
-organization and its administrator account.
+The local production build completed with non-blocking source-map, Browserslist and ESLint warnings. Build output is in `frontend/build/`.
 
-Configure parking lots and available slots from the
-admin dashboard.
+## Application workflow
 
-Existing seeded admin accounts may not work if their
-corresponding user records are missing.
+1. Register an organization and configure its category, operating hours, parking capacity and visitor base rate.
+2. Register a visitor, select a parking lot and time range, check availability and review the quoted price.
+3. Complete the simulated payment and view the QR parking pass.
+4. Use a watchman account to scan the QR pass or recognize the vehicle number, verify the booking and confirm entry/exit.
+5. Monitor booking status, live availability, overstay records and analytics in the admin dashboard.
 
-## 🧪 Local Testing Results
+## Verification and limitations
 
-| Functionality | Status |
-|---------------|--------|
-| Database connectivity | Passed |
-| Organization registration | Passed |
-| Admin login | Passed |
-| Parking slot configuration | Passed |
-| Visitor registration | Passed |
-| Parking reservation | Passed |
-| Simulated payment | Passed |
-| QR code generation | Passed |
-| Admin booking synchronization | Passed |
+- Local visitor, admin and watchman workflows were exercised during development, including availability synchronization, AI features and gate scanning.
+- Expired no-show bookings are handled separately from checked-in vehicles that overstay.
+- Prediction training data are synthetic, not a representative production dataset. Real-world forecast accuracy has not been established.
+- Payments are simulated; real payment settlement and refunds are outside this prototype's scope.
+- OCR suggestions require physical plate verification. Camera access requires a secure context on deployed sites.
+- The frontend build and Python dependency checks passed locally; a clean Linux installation and full public deployment still need validation.
 
-### Demo Scenario
+## Deployment plan
 
-- Organization: VIIT Campus
-- Total parking slots: 56
-- Confirmed bookings: 1
-- Simulated revenue: INR 20
+AWS deployment is planned using EC2, persistent EBS storage, Nginx and HTTPS. Before publishing a live instance, verify Linux dependency installation, production environment variables, fresh database initialization, model generation, request authorization, backups and end-to-end camera access. Keep the AI service and backend ports private behind the reverse proxy and use strong, non-demo credentials.
 
-## 🔒 Security Practices
+## Screenshots
 
-- Password hashing using bcrypt
-- JWT-based authentication
-- Role-based authorization
-- Environment variable configuration
-- Local database excluded from Git tracking
+These are existing project screenshots; some show earlier interface versions.
 
-## 📚 Learning and Contributions
+| Homepage | Admin dashboard |
+| --- | --- |
+| ![Homepage](screenshots/homepage.png) | ![Admin dashboard](screenshots/admin-dashboard.png) |
+| **Parking lot management** | **Admin bookings** |
+| ![Parking lots](screenshots/parking-lots.png) | ![Admin bookings](screenshots/admin-bookings.png) |
+| **Visitor booking** | **Booking history** |
+| ![Book parking](screenshots/booking.png) | ![My bookings](screenshots/my-bookings.png) |
 
-- Configured the full-stack application locally.
-- Investigated admin authentication issues.
-- Tested organization registration and parking management.
-- Verified the visitor booking workflow.
-- Verified booking synchronization with the admin dashboard.
-- Improved setup and troubleshooting documentation.
+**QR parking pass**
 
-## 👨‍💻 Repository Maintainer
+![QR parking pass](screenshots/qr-pass.png)
 
-Rushikesh Pedapure
+## Maintainer and acknowledgements
 
-Computer Engineering Student
+**Rushikesh Pedapure** — Computer Engineering Student
+GitHub: [Rushi-5925](https://github.com/Rushi-5925)
 
-GitHub: https://github.com/Rushi-5925
-
-## 🙏 Acknowledgements
-
-This repository is a fork of the original Park-Mitra project.
-
-Original repository:
-https://github.com/Hoshang-Warfade/Park-Mitra
-
-Credit goes to the original developers for the application.
-This fork is used for learning, testing, documentation,
-and further development.
-
-## 📸 Project Screenshots
-
-### 1. Homepage
-![Homepage](screenshots/homepage.png)
-
-### 2. Admin Dashboard
-![Admin Dashboard](screenshots/admin-dashboard.png)
-
-### 3. Parking Lot Management
-![Parking Lots](screenshots/parking-lots.png)
-
-### 4. Admin Booking Management
-![Admin Bookings](screenshots/admin-bookings.png)
-
-### 5. Visitor Parking Booking
-![Book Parking](screenshots/booking.png)
-
-### 6. Visitor Booking History
-![My Bookings](screenshots/my-bookings.png)
-
-### 7. Booking Confirmation and QR Parking Pass
-![QR Parking Pass](screenshots/qr-pass.png)
+This repository is a fork of the original [Park-Mitra project](https://github.com/Hoshang-Warfade/Park-Mitra). Credit goes to the original developers for the base application. This fork extends it with AI-assisted prediction, recommendations, conversational assistance, dynamic pricing, ANPR, booking lifecycle and availability improvements, testing and documentation.

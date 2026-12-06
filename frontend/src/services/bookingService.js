@@ -68,9 +68,11 @@ const getOrganizationBookings = async (orgId, filters = {}) => {
  * @param {Number} organization_id - Organization ID
  * @returns {Object} Availability status with slot information
  */
-const checkAvailability = async (organization_id) => {
+const checkAvailability = async (organization_id, start, end) => {
   try {
-    const response = await api.get(`/bookings/check-availability/${organization_id}`);
+    const response = await api.get(`/bookings/check-availability/${organization_id}`, {
+      params: { booking_start_time: start, booking_end_time: end }
+    });
     return response.data;  // Extract data from { success, message, data }
   } catch (error) {
     throw new Error(error.message || 'Failed to check availability');

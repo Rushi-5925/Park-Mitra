@@ -177,10 +177,11 @@ router.get('/dashboard/:orgId', verifyToken, checkOrgAdmin, async (req, res, nex
 router.put('/update-rules/:orgId', verifyToken, checkOrgAdmin, async (req, res, next) => {
   try {
     const { orgId } = req.params;
-    const { parking_rules, operating_hours, visitor_hourly_rate } = req.body;
+    const { parking_rules, operating_hours, visitor_hourly_rate, dynamic_pricing_enabled, dynamic_min_percent, dynamic_max_percent } = req.body;
+    const pricingUpdate = [dynamic_pricing_enabled, dynamic_min_percent, dynamic_max_percent].some(value => value !== undefined);
     
     // Validate at least one field is provided
-    if (!parking_rules && !operating_hours && !visitor_hourly_rate) {
+    if (!parking_rules && !operating_hours && visitor_hourly_rate === undefined && !pricingUpdate) {
       throw new BadRequestError('At least one field (parking_rules, operating_hours, visitor_hourly_rate) is required');
     }
     
@@ -189,12 +190,24 @@ router.put('/update-rules/:orgId', verifyToken, checkOrgAdmin, async (req, res, 
     if (parking_rules) updateFields.parking_rules = parking_rules;
     if (operating_hours) updateFields.operating_hours = operating_hours;
     if (visitor_hourly_rate !== undefined) {
-      if (visitor_hourly_rate < 0) {
+      if (typeof visitor_hourly_rate !== 'number' || !Number.isFinite(visitor_hourly_rate) || visitor_hourly_rate < 0) {
         throw new BadRequestError('visitor_hourly_rate must be a positive number');
       }
       updateFields.visitor_hourly_rate = visitor_hourly_rate;
     }
     
+    if (pricingUpdate) {
+      // The legacy checkOrgAdmin also accepts ordinary members. Restrict pricing to the registered admin.
+      const actor = await findUserById(req.user.user_id);
+      const org = await findOrgById(orgId);
+      if (!org || !actor || Number(actor.organization_id) !== Number(orgId) ||
+          String(actor.email).toLowerCase() !== String(org.admin_email).toLowerCase()) {
+        throw new ForbiddenError('Only the organization administrator can change AI pricing.');
+      }
+      Object.assign(updateFields, require('../utils/dynamicPricing').settings(
+        dynamic_pricing_enabled, dynamic_min_percent, dynamic_max_percent));
+    }
+
     // Update organization
     await updateOrganization(orgId, updateFields);
     
@@ -448,14 +461,18 @@ router.get('/all', async (req, res, next) => {
     const organizations = await getAllOrganizations();
     
     // Return minimal data for dropdown
-    const organizationList = organizations.map(org => ({
-      id: org.id,
-      org_name: org.org_name,
-      address: org.address,
-      visitor_hourly_rate: org.visitor_hourly_rate,
-      available_slots: org.available_slots,
-      total_slots: org.total_slots
-    }));
+
+const organizationList = organizations.map(org => ({
+  id: org.id,
+  org_name: org.org_name,
+  address: org.address,
+  visitor_hourly_rate: org.visitor_hourly_rate,
+  available_slots: org.available_slots,
+  total_slots: org.total_slots,
+  operating_hours: org.operating_hours,
+organization_category: org.organization_category
+}));
+
     
     // Return array
     res.json({
@@ -489,7 +506,7 @@ router.get('/:id', async (req, res, next) => {
     // Return organization details
     res.json({
       success: true,
-      data: organization
+      data: { ...organization, ...await require('../models/ParkingLot').getOrganizationTotalSlots(id) }
     });
     
   } catch (error) {

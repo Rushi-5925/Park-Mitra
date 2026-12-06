@@ -314,35 +314,94 @@ class ParkingLot {
    * @param {number} organization_id - Organization ID
    * @returns {Object} Object with total_slots and available_slots
    */
-  static async getOrganizationTotalSlots(organization_id) {
-    // Get sum of total_slots from parking lots
-    const slotsResult = await getRow(
-      `SELECT SUM(total_slots) as total_slots
-       FROM parking_lots 
-       WHERE organization_id = ? AND is_active = 1`,
-      [organization_id]
-    );
-    
-    const total_slots = slotsResult?.total_slots || 0;
-    
-    // Count actual occupied slots from active AND overstay bookings
-    const occupiedResult = await getRow(
-      `SELECT COUNT(*) as occupied
-       FROM bookings 
-       WHERE organization_id = ? 
-       AND booking_status IN ('active', 'overstay')`,
-      [organization_id]
-    );
-    
-    const occupied_slots = occupiedResult?.occupied || 0;
-    const available_slots = Math.max(0, total_slots - occupied_slots);
 
-    return {
-      total_slots,
-      available_slots,
-      occupied_slots
-    };
-  }
+static async getOrganizationTotalSlots(organization_id) {
+
+  // Get total capacity from active parking lots
+  const slotsResult = await getRow(
+    `SELECT COALESCE(SUM(total_slots), 0) AS total_slots
+     FROM parking_lots
+     WHERE organization_id = ?
+     AND is_active = 1`,
+    [organization_id]
+  );
+
+  const total_slots = Number(
+    slotsResult?.total_slots || 0
+  );
+
+  // Convert local IST timestamps and UTC timestamps
+  // to a common UTC format
+  const toUTC = (column) => `
+    CASE
+      WHEN UPPER(SUBSTR(TRIM(${column}), -1)) = 'Z'
+        OR SUBSTR(TRIM(${column}), -6)
+           GLOB '[+-][0-9][0-9]:[0-9][0-9]'
+      THEN datetime(${column})
+      ELSE datetime(
+        ${column}, '-5 hours', '-30 minutes'
+      )
+    END
+  `;
+
+  // Count currently reserved slots only
+  const occupiedResult = await getRow(
+    `SELECT
+       COUNT(*) AS occupied,
+       COALESCE(SUM(is_overstay), 0) AS overstay
+     FROM (
+       SELECT
+         b.parking_lot_id,
+         b.slot_number,
+         MAX(
+           CASE WHEN b.booking_status = 'overstay'
+           THEN 1 ELSE 0 END
+         ) AS is_overstay
+       FROM bookings b
+       LEFT JOIN parking_lots p
+         ON p.lot_id = b.parking_lot_id
+         AND p.organization_id = b.organization_id
+       WHERE b.organization_id = ?
+       AND (
+         b.parking_lot_id IS NULL
+         OR p.is_active = 1
+       )
+       AND b.booking_status IN (
+         'active', 'confirmed', 'overstay'
+       )
+       AND ${toUTC('b.booking_start_time')}
+           <= datetime('now')
+       AND (
+         b.booking_status = 'overstay'
+         OR ${toUTC('b.booking_end_time')}
+            > datetime('now')
+       )
+       GROUP BY b.parking_lot_id, b.slot_number
+     )`,
+    [organization_id]
+  );
+
+  const occupied_slots = Number(
+    occupiedResult?.occupied || 0
+  );
+
+  const overstay_bookings = Number(
+    occupiedResult?.overstay || 0
+  );
+
+  const available_slots = Math.max(
+    0, total_slots - occupied_slots
+  );
+
+  return {
+    total_slots,
+    available_slots,
+    occupied_slots,
+    active_bookings:
+      occupied_slots - overstay_bookings,
+    overstay_bookings
+  };
+}
 }
 
 // Export all functions

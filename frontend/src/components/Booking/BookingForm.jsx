@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { AuthContext } from '../../context/AuthContext';
 import organizationService from '../../services/organizationService';
 import bookingService from '../../services/bookingService';
+import api from '../../services/api';
 import { getParkingLots } from '../../services/parkingLotService';
 import { validateVehicleNumber } from '../../utils/validation';
 import {
@@ -46,13 +47,30 @@ const BookingForm = () => {
     booking_end_time: '',
     duration_hours: 0
   });
-  const [calculatedAmount, setCalculatedAmount] = useState(0);
+  const [priceState, setPriceState] = useState(null);
+  const [priceRevision, setPriceRevision] = useState(0);
   const [errors, setErrors] = useState({});
   const [loading, setLoading] = useState(false);
-  const [availabilityChecked, setAvailabilityChecked] = useState(false);
+  const [rangeResult, setRangeResult] = useState(null);
+  const [checkingAvailability, setCheckingAvailability] = useState(false);
+  const rangeKey = JSON.stringify([formData.organization_id, formData.booking_start_time, formData.booking_end_time]);
+  const priceKey = JSON.stringify([rangeKey, user?.id, user?.user_id, user?.user_type, user?.organization_id, priceRevision]);
+  const priceQuote = priceState?.key === priceKey ? priceState.quote : null;
+  const priceError = priceState?.key === priceKey ? priceState.error : null;
+  const calculatedAmount = priceQuote?.total_amount ?? 0;
+  const ownMember = user?.user_type === 'organization_member' && Number(user?.organization_id) === Number(selectedOrg?.id);
+  const hasPriceInputs = Boolean(formData.organization_id && formData.booking_start_time && formData.booking_end_time && user);
+  const availabilityChecked = rangeResult?.key === rangeKey;
+  const rangeAvailableSlots = availabilityChecked ? rangeResult.count : 0;
   const [lastCheckedTime, setLastCheckedTime] = useState(null);
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+
+  useEffect(() => {
+    setRangeResult(null);
+    setLastCheckedTime(null);
+    setErrors(prev => ({ ...prev, availability: '' }));
+  }, [rangeKey]);
 
   /**
    * Fetch all organizations on component mount
@@ -99,38 +117,30 @@ const BookingForm = () => {
    * Fetch organization details and check availability when organization is selected
    */
   useEffect(() => {
+    let cancelled = false;
+    let inFlight = false;
+    setSelectedOrg(null);
+    setAvailableSlots(0);
+    setParkingLots([]);
     const fetchOrgDetails = async () => {
-      if (!formData.organization_id) {
-        setSelectedOrg(null);
-        setAvailableSlots(0);
-        setParkingLots([]);
-        setAvailabilityChecked(false);
-        return;
-      }
-
+      if (!formData.organization_id || inFlight) return;
+      inFlight = true;
       try {
-        const org = await organizationService.getOrganizationById(formData.organization_id);
+        const [org, lotsData] = await Promise.all([
+          organizationService.getOrganizationById(formData.organization_id),
+          getParkingLots(formData.organization_id, false)
+        ]);
+        if (cancelled) return;
         setSelectedOrg(org);
-        
-        // Fetch parking lots for the organization and calculate real-time available slots
-        try {
-          const lotsData = await getParkingLots(formData.organization_id, false);
-          const lots = lotsData.parking_lots || [];
-          setParkingLots(lots);
-          // Calculate total available slots from all active parking lots
-          const totalAvailable = lots.reduce((sum, lot) => sum + (lot.available_slots || 0), 0);
-          setAvailableSlots(totalAvailable);
-        } catch (error) {
-          console.error('Error fetching parking lots:', error);
-          setParkingLots([]);
-        }
+        setAvailableSlots(Number(org.available_slots || 0));
+        setParkingLots(lotsData.parking_lots || []);
       } catch (error) {
-        console.error('Error fetching organization details:', error);
-        setErrors((prev) => ({ ...prev, organization: 'Failed to load organization details' }));
-      }
+        if (!cancelled) console.error('Error fetching current availability:', error);
+      } finally { inFlight = false; }
     };
-
     fetchOrgDetails();
+    const interval = setInterval(fetchOrgDetails, 30000);
+    return () => { cancelled = true; clearInterval(interval); };
   }, [formData.organization_id]);
 
   /**
@@ -154,28 +164,23 @@ const BookingForm = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [formData.booking_start_time, formData.booking_end_time]);
 
-  /**
-   * Calculate amount when duration or organization changes
-   */
+  // Get the actual server quote whenever the booking interval changes. Ignore stale responses.
   useEffect(() => {
-    if (formData.duration_hours > 0 && selectedOrg && user) {
-      let amount = 0;
-      
-      // Free parking ONLY for organization members at THEIR OWN organization
-      if (user?.user_type === 'organization_member' && user?.organization_id === selectedOrg?.id) {
-        amount = 0;
-      } else {
-        // Paid parking for:
-        // 1. Visitors (user_type === 'visitor')
-        // 2. Organization members visiting OTHER organizations
-        amount = formData.duration_hours * (selectedOrg.visitor_hourly_rate || 0);
+    if (!hasPriceInputs) return;
+    let cancelled = false;
+    const [organization_id, booking_start_time, booking_end_time] = JSON.parse(rangeKey);
+    const timer = setTimeout(async () => {
+      try {
+        const response = await api.post('/bookings/price-quote', {
+          organization_id: Number(organization_id), booking_start_time, booking_end_time
+        });
+        if (!cancelled) setPriceState({ key: priceKey, quote: response.data });
+      } catch (error) {
+        if (!cancelled) setPriceState({ key: priceKey, error: error.message || 'Unable to load price.' });
       }
-      
-      setCalculatedAmount(amount);
-    } else {
-      setCalculatedAmount(0);
-    }
-  }, [formData.duration_hours, selectedOrg, user]);
+    }, 250);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [rangeKey, priceKey, hasPriceInputs]);
 
   /**
    * Set quick duration (in hours)
@@ -304,19 +309,23 @@ const BookingForm = () => {
       return;
     }
 
-    try {
-      // Fetch parking lots to get real-time available slots
-      const lotsData = await getParkingLots(formData.organization_id, false);
-      const lots = lotsData.parking_lots || [];
-      // Calculate total available slots from all active parking lots
-      const totalAvailable = lots.reduce((sum, lot) => sum + (lot.available_slots || 0), 0);
-      setAvailableSlots(totalAvailable);
-      setAvailabilityChecked(true);
-      setLastCheckedTime(new Date());
-    } catch (error) {
-      console.error('Error checking availability:', error);
-      setErrors({ ...errors, availability: 'Failed to check availability' });
+    if (!formData.booking_start_time || !formData.booking_end_time ||
+        new Date(formData.booking_end_time) <= new Date(formData.booking_start_time)) {
+      setErrors(prev => ({ ...prev, availability: 'Select a valid start and end time first.' }));
+      return;
     }
+    const checkedKey = rangeKey;
+    setCheckingAvailability(true);
+    setRangeResult(null);
+    try {
+      const data = await bookingService.checkAvailability(formData.organization_id,
+        formData.booking_start_time, formData.booking_end_time);
+      setRangeResult({ key: checkedKey, count: Number(data.available_slots) });
+      setLastCheckedTime(new Date());
+      setErrors(prev => ({ ...prev, availability: '' }));
+    } catch (error) {
+      setErrors(prev => ({ ...prev, availability: error.message || 'Failed to check availability' }));
+    } finally { setCheckingAvailability(false); }
   };
 
   /**
@@ -361,7 +370,9 @@ const BookingForm = () => {
     }
 
     // Slot availability validation
-    if (availableSlots === 0) {
+    if (!availabilityChecked) {
+      newErrors.availability = 'Check availability for your selected time first.';
+    } else if (rangeAvailableSlots === 0) {
       newErrors.availability = 'No slots available. Please select another organization or time.';
     }
 
@@ -383,6 +394,7 @@ const BookingForm = () => {
     if (!validateForm()) {
       return;
     }
+    if (!priceQuote) { setErrors(prev => ({ ...prev, general: 'Please refresh the price before booking.' })); return; }
 
     setLoading(true);
     setErrors({});
@@ -404,11 +416,11 @@ const BookingForm = () => {
 
       // For visitors, redirect to payment page
       // For organization members, redirect to booking details
-      if (user?.user_type === 'visitor') {
+      if (Number(result.amount) > 0 && result.payment_status !== 'completed') {
         navigate(`/payment/${result.id}`, {
           state: {
             booking: result,
-            amount: calculatedAmount
+            amount: result.amount
           }
         });
       } else {
@@ -422,9 +434,10 @@ const BookingForm = () => {
       }
     } catch (error) {
       console.error('Error creating booking:', error);
+      if (/price changed/i.test(error.message || '')) setPriceRevision(n => n + 1);
       setErrors({
         general:
-          error.response?.data?.message ||
+          error.response?.data?.message || error.message ||
           'Failed to create booking. Please try again.'
       });
     } finally {
@@ -476,9 +489,9 @@ const BookingForm = () => {
     if (!user) return 'Submit';
     switch (user?.user_type) {
       case 'organization_member':
-        return 'Reserve My Free Slot';
+        return ownMember ? 'Reserve My Free Slot' : 'Proceed to Payment';
       case 'visitor':
-        return 'Proceed to Payment';
+        return calculatedAmount === 0 ? 'Confirm Booking' : 'Proceed to Payment';
       case 'walk_in':
         return 'Request Assistance';
       default:
@@ -618,14 +631,14 @@ const BookingForm = () => {
                           : 'text-red-600'
                       }`}
                     >
-                      {availableSlots} slots available
+                      {availableSlots} slots available now
                     </span>
                   </div>
                   {user?.user_type === 'visitor' && (
                     <div className="flex items-center">
                       <FaRupeeSign className="text-indigo-600 mr-2" />
                       <span className="text-gray-700">
-                        ₹{selectedOrg.visitor_hourly_rate}/hour
+                        Base rate: ₹{selectedOrg.visitor_hourly_rate}/hour
                       </span>
                     </div>
                   )}
@@ -864,15 +877,30 @@ const BookingForm = () => {
               </div>
 
               {/* Show rate for visitors or members visiting other orgs */}
-              {calculatedAmount > 0 && selectedOrg && (
+              {priceQuote && !ownMember && selectedOrg && (
                 <div className="flex items-center justify-between">
                   <span className="text-indigo-100">Rate:</span>
                   <span className="font-semibold text-lg">
-                    ₹{selectedOrg.visitor_hourly_rate}/hour
+                    ₹{priceQuote.hourly_rate.toFixed(2)}/hour
                   </span>
                 </div>
               )}
 
+              {priceQuote?.pricing_mode === 'dynamic' && (
+                <div className="bg-white/15 rounded-lg p-3 space-y-1 text-sm">
+                  <p className="font-semibold">AI Dynamic Pricing · {priceQuote.demand} demand</p>
+                  <p>Predicted occupancy: {priceQuote.occupancy_percentage}%</p>
+                  <p>Base rate: ₹{priceQuote.base_rate.toFixed(2)}/hour · Adjusted rate: ₹{priceQuote.hourly_rate.toFixed(2)}/hour</p>
+                  <p>Based on the booking start hour. This rate applies to the full reservation.</p>
+                  <p className="text-xs">Forecast uses synthetic training data; the amount is locked when the booking is created.</p>
+                </div>
+              )}
+              {!priceQuote && hasPriceInputs && (
+                <div className="bg-white/15 rounded-lg p-3 text-sm" role="status">
+                  {priceError || 'Calculating your parking price…'}
+                  {priceError && <button type="button" className="underline ml-2" onClick={() => setPriceRevision(n => n + 1)}>Retry</button>}
+                </div>
+              )}
               <div className="border-t border-indigo-400 pt-3 mt-3">
                 {user?.user_type === 'organization_member' && user?.organization_id === selectedOrg?.id ? (
                   <div className="bg-green-500 rounded-lg p-4 text-center">
@@ -884,10 +912,10 @@ const BookingForm = () => {
                   <>
                     <div className="flex items-center justify-between mb-2">
                       <span className="text-xl">Total Amount:</span>
-                      <span className="text-4xl font-bold">₹{calculatedAmount}</span>
+                      <span className="text-4xl font-bold">{priceQuote ? `₹${calculatedAmount.toFixed(2)}` : '—'}</span>
                     </div>
                     <p className="text-xs text-indigo-100">
-                      Payment required after booking confirmation
+                      {priceQuote && calculatedAmount === 0 ? 'No payment required' : 'Final price confirmed before booking'}
                     </p>
                   </>
                 )}
@@ -905,27 +933,27 @@ const BookingForm = () => {
             <button
               type="button"
               onClick={checkAvailability}
-              disabled={!formData.organization_id}
+              disabled={!formData.organization_id || checkingAvailability || !formData.booking_start_time || !formData.booking_end_time}
               className="w-full mb-4 px-6 py-3 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:bg-gray-300 disabled:cursor-not-allowed transition-all font-semibold"
             >
               <FaSearch className="inline mr-2" />
-              Check Availability
+              {checkingAvailability ? 'Checking...' : 'Check Availability'}
             </button>
 
             {availabilityChecked && (
               <div
                 className={`p-4 rounded-lg flex items-center ${
-                  availableSlots > 0
+                  rangeAvailableSlots > 0
                     ? 'bg-green-50 border border-green-200'
                     : 'bg-red-50 border border-red-200'
                 }`}
               >
-                {availableSlots > 0 ? (
+                {rangeAvailableSlots > 0 ? (
                   <>
                     <FaCheckCircle className="text-green-600 text-2xl mr-3" />
                     <div>
                       <p className="font-semibold text-green-900">
-                        {availableSlots} slot{availableSlots !== 1 ? 's' : ''} available
+                        {rangeAvailableSlots} slot{rangeAvailableSlots !== 1 ? 's' : ''} available for selected time
                       </p>
                       {lastCheckedTime && (
                         <p className="text-xs text-green-700">
@@ -985,7 +1013,7 @@ const BookingForm = () => {
           <div className="bg-white rounded-2xl shadow-xl p-6">
             <button
               type="submit"
-              disabled={loading || availableSlots === 0 || errors.vehicle_number}
+              disabled={loading || checkingAvailability || !availabilityChecked || rangeAvailableSlots === 0 || !priceQuote || errors.vehicle_number}
               className={`w-full py-4 rounded-xl font-bold text-lg transition-all flex items-center justify-center ${
                 user?.user_type === 'organization_member' && user?.organization_id === selectedOrg?.id
                   ? 'bg-gradient-to-r from-green-500 to-green-600 hover:from-green-600 hover:to-green-700'
@@ -999,7 +1027,9 @@ const BookingForm = () => {
                   <FaSpinner className="animate-spin mr-2" />
                   Processing...
                 </>
-              ) : availableSlots === 0 ? (
+              ) : !availabilityChecked ? (
+                <>Check availability first</>
+              ) : rangeAvailableSlots === 0 ? (
                 <>
                   <FaTimesCircle className="mr-2" />
                   No Slots Available

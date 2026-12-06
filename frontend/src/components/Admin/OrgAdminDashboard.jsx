@@ -1,3 +1,4 @@
+import settingsOrganizationService from '../../services/organizationService';
 import React, { useState, useEffect, useContext, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AuthContext } from '../../context/AuthContext';
@@ -118,8 +119,9 @@ const OrgAdminDashboard = () => {
       // 3. For non-overstay: not yet ended (end time > now)
       const now = new Date();
       const currentlyActiveBookings = activeBookingsArray.filter(booking => {
-        const startTime = new Date(booking.booking_start_time);
-        const endTime = new Date(booking.booking_end_time);
+        const parseIST = value => new Date(/(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? value : `${value}+05:30`);
+        const startTime = parseIST(booking.booking_start_time);
+        const endTime = parseIST(booking.booking_end_time);
         const hasStarted = startTime <= now;
         const notEnded = endTime > now;
         const isOccupyingSlot = 
@@ -133,15 +135,16 @@ const OrgAdminDashboard = () => {
           return hasStarted;
         }
         
-        return isOccupyingSlot && notEnded;
+        return isOccupyingSlot && (notEnded || (booking.booking_status === 'active' && booking.entry_time));
       });
       
       // Filter to keep only the most recent booking per slot (remove duplicates)
       const slotMap = new Map();
       currentlyActiveBookings.forEach(booking => {
-        const existing = slotMap.get(booking.slot_number);
+        const slotKey = `${booking.parking_lot_id ?? 'legacy'}:${booking.slot_number}`;
+        const existing = slotMap.get(slotKey);
         if (!existing || new Date(booking.booking_start_time) > new Date(existing.booking_start_time)) {
-          slotMap.set(booking.slot_number, booking);
+          slotMap.set(slotKey, booking);
         }
       });
       const uniqueBookings = Array.from(slotMap.values());
@@ -490,19 +493,19 @@ const OrgAdminDashboard = () => {
                   </div>
                   <h3 className="text-gray-500 text-sm font-medium mb-1">Active Parkings</h3>
                   <p className="text-3xl font-bold text-gray-900">
-                    {activeBookings.length}
+                    {(dashboardData?.active_bookings ?? 0) + (dashboardData?.overstay_bookings ?? 0)}
                   </p>
                   <div className="mt-2">
                     <div className="w-full bg-gray-200 rounded-full h-2">
                       <div
                         className="bg-green-500 h-2 rounded-full transition-all"
                         style={{
-                          width: `${(activeBookings.length / organization.total_slots) * 100}%`
+                          width: `${(dashboardData?.occupancy_rate ?? 0)}%`
                         }}
                       ></div>
                     </div>
                     <p className="text-xs text-gray-500 mt-1">
-                      {((activeBookings.length / organization.total_slots) * 100).toFixed(1)}% Occupancy
+                      {((dashboardData?.occupancy_rate ?? 0)).toFixed(1)}% Occupancy
                     </p>
                   </div>
                 </div>
@@ -649,7 +652,7 @@ const OrgAdminDashboard = () => {
                     <div>
                       <p className="text-sm opacity-90">Currently Occupied</p>
                       <p className="text-4xl font-bold mt-2">
-                        {activeBookings.length}
+                        {(dashboardData?.active_bookings ?? 0) + (dashboardData?.overstay_bookings ?? 0)}
                       </p>
                     </div>
                     <FaCar className="text-5xl opacity-20" />
@@ -799,7 +802,7 @@ const OrgAdminDashboard = () => {
                     <h3 className="text-lg font-bold text-gray-900">Active Bookings Details</h3>
                     <div className="text-sm text-gray-600 bg-gray-100 px-4 py-2 rounded-lg">
                       <span className="font-semibold">Total Active Bookings:</span> {activeBookings.length} | 
-                      <span className="font-semibold ml-2">Available Slots:</span> {organization.available_slots}
+                      <span className="font-semibold ml-2">Available Slots:</span> {dashboardData?.available_slots ?? 0}
                     </div>
                   </div>
                   <div className="overflow-x-auto">
@@ -1542,115 +1545,264 @@ const OrgAdminDashboard = () => {
             </div>
           )}
 
-          {/* SETTINGS VIEW */}
-          {selectedView === 'settings' && organization && (
-            <div className="space-y-6">
-              <div className="bg-white rounded-xl shadow-lg p-6">
-                <h2 className="text-2xl font-bold text-gray-900 mb-6">Organization Settings</h2>
 
-                <div className="space-y-6">
-                  {/* Organization Details */}
-                  <div>
-                    <h3 className="text-lg font-semibold text-gray-900 mb-4">Organization Details</h3>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-2">
-                          Organization Name
-                        </label>
-                        <input
-                          type="text"
-                          defaultValue={organization.org_name}
-                          className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-2">
-                          Total Parking Slots
-                        </label>
-                        <input
-                          type="number"
-                          defaultValue={organization.total_slots}
-                          className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-2">
-                          Visitor Hourly Rate (₹)
-                        </label>
-                        <input
-                          type="number"
-                          defaultValue={organization.visitor_hourly_rate}
-                          className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-2">
-                          Operating Hours
-                        </label>
-                        <input
-                          type="text"
-                          defaultValue={organization.operating_hours || '8 AM - 8 PM'}
-                          className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                        />
-                      </div>
-                    </div>
-                  </div>
+{/* SETTINGS VIEW */}
+{selectedView === 'settings' && organization && (
+  <div className="space-y-6">
+    <div className="bg-white rounded-xl shadow-lg p-6">
 
-                  {/* Parking Rules */}
-                  <div>
-                    <h3 className="text-lg font-semibold text-gray-900 mb-4">Parking Rules</h3>
-                    <textarea
-                      rows="6"
-                      defaultValue={organization.parking_rules}
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                      placeholder="Enter parking rules and guidelines..."
-                    />
-                  </div>
+      <h2 className="text-2xl font-bold text-gray-900 mb-6">
+        Organization Settings
+      </h2>
 
-                  {/* Address */}
-                  <div>
-                    <h3 className="text-lg font-semibold text-gray-900 mb-4">Address</h3>
-                    <textarea
-                      rows="3"
-                      defaultValue={organization.address}
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                      placeholder="Enter complete address..."
-                    />
-                  </div>
+      <form
+        className="space-y-6"
+        onSubmit={async (e) => {
+          e.preventDefault();
 
-                  {/* Notification Preferences */}
-                  <div>
-                    <h3 className="text-lg font-semibold text-gray-900 mb-4">Notification Preferences</h3>
-                    <div className="space-y-3">
-                      <label className="flex items-center">
-                        <input type="checkbox" defaultChecked className="mr-3 rounded" />
-                        <span className="text-sm text-gray-700">Email notifications for new bookings</span>
-                      </label>
-                      <label className="flex items-center">
-                        <input type="checkbox" defaultChecked className="mr-3 rounded" />
-                        <span className="text-sm text-gray-700">SMS alerts for slot availability</span>
-                      </label>
-                      <label className="flex items-center">
-                        <input type="checkbox" className="mr-3 rounded" />
-                        <span className="text-sm text-gray-700">Daily summary reports</span>
-                      </label>
-                    </div>
-                  </div>
+          const form = e.currentTarget;
+          const formData = new FormData(form);
 
-                  {/* Save Button */}
-                  <div className="flex justify-end space-x-3 pt-4 border-t">
-                    <button className="px-6 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-all">
-                      Cancel
-                    </button>
-                    <button className="px-6 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-all">
-                      <FaSave className="inline mr-2" />
-                      Save Changes
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
+          const operatingHours =
+            String(formData.get('operating_hours')).trim();
+
+          const parkingRules =
+            String(formData.get('parking_rules')).trim();
+
+          const visitorRate =
+            Number(formData.get('visitor_hourly_rate'));
+          const dynamicEnabled = formData.get('dynamic_pricing_enabled') === 'on';
+          const dynamicMin = Number(formData.get('dynamic_min_percent'));
+          const dynamicMax = Number(formData.get('dynamic_max_percent'));
+          if (!Number.isInteger(dynamicMin) || dynamicMin < 50 || dynamicMin > 100 ||
+              !Number.isInteger(dynamicMax) || dynamicMax < 100 || dynamicMax > 200) {
+            alert('Choose a minimum of 50–100% and maximum of 100–200% of the base rate.');
+            return;
+          }
+
+          if (!operatingHours) {
+            alert('Please enter operating hours.');
+            return;
+          }
+
+          if (!Number.isFinite(visitorRate) || visitorRate < 0) {
+            alert('Please enter a valid hourly rate.');
+            return;
+          }
+
+          const saveButton = form.querySelector(
+            'button[type="submit"]'
+          );
+
+          saveButton.disabled = true;
+
+          try {
+            const response =
+              await settingsOrganizationService.updateParkingRules(
+                organization.id,
+                {
+                  operating_hours: operatingHours,
+                  visitor_hourly_rate: visitorRate,
+                  dynamic_pricing_enabled: dynamicEnabled,
+                  dynamic_min_percent: dynamicMin,
+                  dynamic_max_percent: dynamicMax,
+                  ...(parkingRules
+                    ? { parking_rules: parkingRules }
+                    : {})
+                }
+              );
+
+            if (!response.success) {
+              throw new Error('Settings update failed.');
+            }
+
+            alert('Organization settings saved successfully!');
+
+            window.location.reload();
+
+          } catch (error) {
+            console.error('Settings save error:', error);
+            alert('Failed to save settings: ' + error.message);
+          } finally {
+            saveButton.disabled = false;
+          }
+        }}
+      >
+
+        <h3 className="text-lg font-semibold text-gray-900">
+          Organization Details
+        </h3>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+
+          <div>
+            <label className="block text-sm font-medium mb-2">
+              Organization Name
+            </label>
+
+            <input
+              type="text"
+              value={organization.org_name}
+              readOnly
+              className="w-full px-4 py-2 border rounded-lg bg-gray-100"
+            />
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium mb-2">
+              Total Parking Slots
+            </label>
+
+            <input
+              type="number"
+              value={organization.total_slots}
+              readOnly
+              className="w-full px-4 py-2 border rounded-lg bg-gray-100"
+            />
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium mb-2">
+              Visitor Hourly Rate (₹)
+            </label>
+
+            <input
+              type="number"
+              name="visitor_hourly_rate"
+              defaultValue={organization.visitor_hourly_rate ?? 0}
+              min="0"
+              step="0.01"
+              required
+              className="w-full px-4 py-2 border rounded-lg"
+            />
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium mb-2">
+              Operating Hours
+            </label>
+
+            <input
+              type="text"
+              name="operating_hours"
+              defaultValue={organization.operating_hours || ''}
+              placeholder="8:00 AM - 8:00 PM"
+              required
+              className="w-full px-4 py-2 border rounded-lg"
+            />
+
+            <p className="text-xs text-gray-500 mt-2">
+              Example: 8:00 AM - 8:00 PM or 24 Hours
+            </p>
+          </div>
+
+        </div>
+
+        <div className="border border-indigo-200 bg-indigo-50 rounded-lg p-4 space-y-3" key={`pricing-${organization.id}`}>
+          <h3 className="text-lg font-semibold text-indigo-900">AI Dynamic Pricing</h3>
+        <label className="flex items-center justify-between gap-4 cursor-pointer py-3">
+  <div>
+    <span className="font-semibold text-gray-800">
+      Enable Dynamic Pricing
+    </span>
+    <p className="text-xs text-gray-500 mt-1">
+      Adjust parking rates based on AI demand predictions.
+    </p>
+  </div>
+
+  <div className="flex items-center gap-3">
+    <input
+      type="checkbox"
+      role="switch"
+      name="dynamic_pricing_enabled"
+      defaultChecked={Number(organization.dynamic_pricing_enabled) === 1}
+      className="sr-only peer"
+    />
+
+    <span className="text-sm font-bold text-gray-500 peer-checked:hidden">
+      OFF
+    </span>
+
+    <span className="hidden text-sm font-bold text-green-600 peer-checked:inline">
+      ON
+    </span>
+
+    <div className="relative w-12 h-7 bg-gray-400 rounded-full transition-colors duration-300 peer-checked:bg-green-600 peer-focus-visible:ring-4 after:content-[''] after:absolute after:top-1 after:left-1 after:bg-white after:rounded-full after:h-5 after:w-5 after:shadow-md after:transition-transform after:duration-300 peer-checked:after:translate-x-full">
+    </div>
+  </div>
+</label>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <label className="text-sm">Minimum (% of base rate)
+              <input type="number" name="dynamic_min_percent" min="50" max="100" step="1" required defaultValue={organization.dynamic_min_percent ?? 80} className="block w-full border rounded-lg px-3 py-2 mt-1" />
+            </label>
+            <label className="text-sm">Maximum (% of base rate)
+              <input type="number" name="dynamic_max_percent" min="100" max="200" step="1" required defaultValue={organization.dynamic_max_percent ?? 150} className="block w-full border rounded-lg px-3 py-2 mt-1" />
+            </label>
+          </div>
+          <p className="text-xs text-gray-600">Uses the AI forecast for the booking start hour: Low 80%, Normal 100%, High 120%, Very High 150%, within your limits. Existing bookings and free member parking are unchanged. Extensions, walk-ins and penalties use existing base-rate rules.</p>
+        </div>
+
+        <div>
+          <h3 className="text-lg font-semibold mb-4">
+            Parking Rules
+          </h3>
+
+          <textarea
+            name="parking_rules"
+            rows="6"
+            defaultValue={organization.parking_rules || ''}
+            className="w-full px-4 py-2 border rounded-lg"
+            placeholder="Enter parking rules and guidelines..."
+          />
+        </div>
+
+        <div>
+          <h3 className="text-lg font-semibold mb-4">
+            Address
+          </h3>
+
+          <textarea
+            rows="3"
+            value={organization.address || ''}
+            readOnly
+            className="w-full px-4 py-2 border rounded-lg bg-gray-100"
+          />
+        </div>
+
+        <div>
+          <h3 className="text-lg font-semibold mb-4">
+            Notification Preferences
+          </h3>
+
+          <p className="text-sm text-gray-500">
+            Notification settings are not configured yet.
+          </p>
+        </div>
+
+        <div className="flex justify-end space-x-3 pt-4 border-t">
+
+          <button
+            type="reset"
+            className="px-6 py-2 border rounded-lg hover:bg-gray-50"
+          >
+            Cancel
+          </button>
+
+          <button
+            type="submit"
+            className="px-6 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50"
+          >
+            <FaSave className="inline mr-2" />
+            Save Changes
+          </button>
+
+        </div>
+
+      </form>
+    </div>
+  </div>
+)}
+
         </div>
       </main>
     </div>

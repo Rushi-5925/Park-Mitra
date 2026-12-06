@@ -328,7 +328,7 @@ const UserDashboard = () => {
                       As an organization member, you enjoy complimentary parking. Just reserve your slot in advance!
                     </p>
                     <button
-                      onClick={() => navigate('/booking/new')}
+                      onClick={() => navigate('/book-parking')}
                       className="bg-white text-green-600 px-6 py-3 rounded-lg font-semibold hover:bg-green-50 transition-all transform hover:scale-105 shadow-lg"
                     >
                       <FaPlus className="inline mr-2" />
@@ -359,7 +359,7 @@ const UserDashboard = () => {
                       </div>
                     </div>
                     <button
-                      onClick={() => navigate('/booking/new')}
+                      onClick={() => navigate('/book-parking')}
                       className="bg-white text-blue-600 px-6 py-3 rounded-lg font-semibold hover:bg-blue-50 transition-all transform hover:scale-105 shadow-lg"
                     >
                       <FaPlus className="inline mr-2" />
@@ -449,7 +449,7 @@ const UserDashboard = () => {
                   <FaCar className="text-gray-300 text-6xl mx-auto mb-4" />
                   <p className="text-gray-500 text-lg">No active parking right now</p>
                   <button
-                    onClick={() => navigate('/booking/new')}
+                    onClick={() => navigate('/book-parking')}
                     className="mt-4 text-indigo-600 hover:text-indigo-700 font-medium"
                   >
                     Book a parking slot →

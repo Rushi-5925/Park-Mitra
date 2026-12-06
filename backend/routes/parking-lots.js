@@ -57,6 +57,7 @@ router.get('/organization/:orgId', verifyToken, async (req, res, next) => {
         const stats = await getParkingLotStats(lot.lot_id);
         return {
           ...lot,
+          available_slots: stats.available_slots,
           stats
         };
       })
@@ -96,6 +97,7 @@ router.get('/:lotId', verifyToken, async (req, res, next) => {
       success: true,
       data: {
         ...parkingLot,
+        available_slots: stats.available_slots,
         stats
       }
     });
@@ -185,7 +187,7 @@ router.put('/:lotId', verifyToken, async (req, res, next) => {
         throw new BadRequestError('total_slots must be greater than 0');
       }
       // Check if new total_slots is less than currently occupied slots
-      const occupiedSlots = parkingLot.total_slots - parkingLot.available_slots;
+      const occupiedSlots = (await getParkingLotStats(lotId)).occupied_slots;
       if (total_slots < occupiedSlots) {
         throw new BadRequestError(`Cannot reduce total_slots below ${occupiedSlots} (currently occupied)`);
       }
@@ -277,7 +279,7 @@ router.patch('/:lotId/slots', verifyToken, async (req, res, next) => {
     }
     
     // Check if new total_slots is less than currently occupied slots
-    const occupiedSlots = parkingLot.total_slots - parkingLot.available_slots;
+    const occupiedSlots = (await getParkingLotStats(lotId)).occupied_slots;
     if (total_slots < occupiedSlots) {
       throw new BadRequestError(`Cannot reduce total_slots to ${total_slots}. Currently ${occupiedSlots} slots are occupied.`);
     }

@@ -306,10 +306,21 @@ router.post('/register-organization', validateOrganization, async (req, res, nex
       visitor_hourly_rate,
       parking_rules,
       operating_hours,
+      organization_category = 'general',
       member_parking_free,
       parking_lots // NEW: Array of parking lots
     } = req.body;
-    
+    const allowedCategories = [
+  'college',
+  'mall',
+  'hospital',
+  'office',
+  'general'
+];
+
+if (!allowedCategories.includes(organization_category)) {
+  throw new BadRequestError('Invalid organization category');
+}
     // Validate all organization fields
     if (!org_name || !admin_name || !admin_email || !admin_mobile || !admin_password) {
       throw new BadRequestError('All organization and admin fields are required');
@@ -352,7 +363,9 @@ router.post('/register-organization', validateOrganization, async (req, res, nex
       total_slots,
       visitor_hourly_rate,
       parking_rules,
-      parking_lots // Pass parking lots array
+      parking_lots,
+      organization_category,
+      operating_hours
     );
     
     // Create admin user with user_type = 'organization_member'
