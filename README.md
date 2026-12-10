@@ -2,7 +2,13 @@
 
 ParkMitra is a full-stack parking reservation and management application for colleges, shopping malls, hospitals, offices and other organizations. This extended fork combines online reservations, live parking availability, QR-based gate verification and machine-learning-assisted parking decisions.
 
-> **Project status:** Locally tested academic prototype. AWS deployment and public HTTPS testing are pending. Payments are simulated; the forecasting model is trained on synthetic data.
+> **Project status:** Academic prototype deployed on AWS EC2 with HTTPS. Full security and end-to-end camera testing remain pending. Payments are simulated; the forecasting model is trained on synthetic data.
+
+## Live demo
+
+**Website:** [ParkMitra](https://16.179.162.217)
+
+Hosted on AWS EC2 with Ubuntu 24.04 LTS, Nginx, Let’s Encrypt HTTPS and systemd-managed services. Availability depends on hosting credits and the current public IP address.
 
 ## Features
 
@@ -38,7 +44,7 @@ The prediction and pricing features share the same Random Forest model. Recommen
 | Machine learning | scikit-learn, pandas, NumPy, joblib |
 | Computer vision | EasyOCR, OpenCV, PyTorch |
 | Gate verification | QR codes and browser camera access |
-| Deployment target | AWS EC2, Nginx, HTTPS, systemd, EBS |
+| Deployment | AWS EC2, Nginx, HTTPS, systemd, EBS |
 
 ## Architecture
 
@@ -53,7 +59,7 @@ flowchart TD
     E --> P[Booking, pricing and gate workflows]
 ```
 
-For AWS, the intended configuration is an HTTPS reverse proxy serving the React build and forwarding API requests to Express. Express communicates with FastAPI privately; SQLite and model files are stored on persistent storage.
+On AWS, Nginx serves the React build over HTTPS and forwards API requests to Express. Express communicates with FastAPI privately over localhost. SQLite and model files are stored on EBS-backed storage.
 
 ## Repository structure
 
@@ -96,8 +102,6 @@ The local development environment was verified with Node.js 22.23.2 and Python 3
 ```powershell
 git clone https://github.com/Rushi-5925/Park-Mitra.git
 cd Park-Mitra
-# Until the feature branch is merged, select it after it is published:
-git switch feature/ai-parking-prediction
 npm ci
 npm --prefix frontend ci
 ```
@@ -189,27 +193,75 @@ The local production build completed with non-blocking source-map, Browserslist 
 - Prediction training data are synthetic, not a representative production dataset. Real-world forecast accuracy has not been established.
 - Payments are simulated; real payment settlement and refunds are outside this prototype's scope.
 - OCR suggestions require physical plate verification. Camera access requires a secure context on deployed sites.
-- The frontend build and Python dependency checks passed locally; a clean Linux installation and full public deployment still need validation.
+- The frontend build, Linux installation and backend/AI health checks completed successfully. Public camera access, end-to-end gate verification, dependency security review and backup/renewal testing remain pending.
 
-## Deployment plan
+## AWS deployment
 
-AWS deployment is planned using EC2, persistent EBS storage, Nginx and HTTPS. Before publishing a live instance, verify Linux dependency installation, production environment variables, fresh database initialization, model generation, request authorization, backups and end-to-end camera access. Keep the AI service and backend ports private behind the reverse proxy and use strong, non-demo credentials.
-
-## Screenshots
-
-These are existing project screenshots; some show earlier interface versions.
-
-| Homepage | Admin dashboard |
+| Component | Configuration |
 | --- | --- |
-| ![Homepage](screenshots/homepage.png) | ![Admin dashboard](screenshots/admin-dashboard.png) |
-| **Parking lot management** | **Admin bookings** |
-| ![Parking lots](screenshots/parking-lots.png) | ![Admin bookings](screenshots/admin-bookings.png) |
-| **Visitor booking** | **Booking history** |
-| ![Book parking](screenshots/booking.png) | ![My bookings](screenshots/my-bookings.png) |
+| Compute | AWS EC2, t3.small, Ubuntu 24.04 LTS |
+| Storage | EBS-backed SQLite database and AI model files |
+| Reverse proxy | Nginx, React static build and API forwarding |
+| HTTPS | Let's Encrypt IP certificate |
+| Services | systemd-managed Express and FastAPI services |
+| Internal networking | Backend and AI services bound to localhost |
 
-**QR parking pass**
+The application is deployed and the website has been opened successfully over HTTPS. Automatic certificate renewal and Nginx reload, security updates, dependency review, backups and end-to-end camera testing still require verification. The public IP may change after an instance stop/start; hosting credits are limited.
 
-![QR parking pass](screenshots/qr-pass.png)
+## 📸 Project Screenshots
+
+### Homepage & Organization Registration
+
+| Homepage | Organization Registration |
+|---|---|
+| ![Homepage](screenshots/01-homepage.png) | ![Registration](screenshots/02-organization-registration.png) |
+
+### Admin & Parking Management
+
+| Admin Dashboard | Live Parking Status |
+|---|---|
+| ![Admin Dashboard](screenshots/03-admin-dashboard.png) | ![Parking Status](screenshots/04-parking-slot-management.png) |
+
+### User Dashboard & Booking
+
+| User Dashboard | Parking Booking |
+|---|---|
+| ![User Dashboard](screenshots/05-user-dashboard.png) | ![Booking](screenshots/06-parking-booking.png) |
+
+### Booking Confirmation
+
+![Booking Confirmation](screenshots/07-booking-confirmation.png)
+
+### AI-Powered Features
+
+Forecasts use synthetic training data; the assistant is intent-based.
+
+| AI Prediction & Forecast | Smart Parking Assistant |
+|---|---|
+| ![AI Prediction](screenshots/08-ai-parking-prediction.png) | ![AI Assistant](screenshots/09-smart-parking-assistant.png) |
+
+### AI Dynamic Pricing
+
+![Dynamic Pricing](screenshots/10-dynamic-pricing.png)
+
+### Watchman & Vehicle Recognition
+
+The ANPR screenshot shows the scanner interface, not a verified recognition result.
+
+| Watchman Dashboard | ANPR Scanner |
+|---|---|
+| ![Watchman Dashboard](screenshots/11-watchman-dashboard.png) | ![ANPR Scanner](screenshots/12-qr-scanner.png) |
+
+### Payment History
+
+Simulated transactions for demonstration purposes.
+
+![Payment History](screenshots/13-payment-history.png)
+
+### AWS Cloud Deployment
+
+![AWS Deployment](screenshots/14-aws-deployment.png)
+
 
 ## Maintainer and acknowledgements
 
