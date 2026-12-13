@@ -22,6 +22,12 @@ The platform simplifies parking operations through online reservations, real-tim
 
 This project combines modern web technologies, machine learning and cloud deployment to provide a smarter parking management experience.
 
+## 🎥 Project Demo
+
+Watch the end-to-end demonstration of ParkMitra – AI-Powered Smart Parking Management System.
+
+[![Watch Demo](https://img.shields.io/badge/Watch-Project%20Demo-red?style=for-the-badge&logo=google-drive&logoColor=white)](https://drive.google.com/file/d/1bhfK_msTl6ZL2YfawQhyB5mpw82DejfI/view?usp=sharing)
+
 ## ✨ Key Features
 
 ### 👤 Visitor / User
